@@ -46,5 +46,53 @@ try{
  const legacy=await service.saveCustomer({name:'Legacy ledger customer',locking_days:0});await service.saveMovement({customer_id:legacy.id,date:'2026-01-01',type:'DISPATCH',lines:[{item_id:a.id,quantity:7}]});await service.saveCustomer({id:legacy.id,name:'Legacy ledger customer',locking_days:0,sites:['New site']});await service.saveMovement({customer_id:legacy.id,site_name:'New site',date:'2026-01-02',type:'DISPATCH',lines:[{item_id:a.id,quantity:3}]});
  const {materialExport}=await import('../src/rental/material-export');const ExcelJS=(await import('exceljs')).default;
  for(const [site,expected] of [[undefined,10],['New site',3]] as const){const out=await materialExport(new URLSearchParams({customer:legacy.id,start:'2026-01-01',end:'2026-01-31',format:'xlsx',...(site?{site}:{})}));const book=new ExcelJS.Workbook();await book.xlsx.load(Buffer.from(out.bytes) as any);const sheet=book.worksheets[0];const values:any[][]=[];sheet.eachRow(row=>values.push(row.values as any[]));assert.ok(values.some(row=>row.includes('02-01-2026')));assert.ok(values.some(row=>row.includes('Closing Balance')&&row.includes(expected)));if(!site)assert.ok(values.some(row=>row.includes('01-01-2026')));}
+ // The same material can be dispatched twice at separate agreed rates.
+ const repeated=await service.saveCustomer({name:'Repeated rate customer',locking_days:0});
+ const dispatch={customer_id:repeated.id,date:'2026-02-01',type:'DISPATCH',lines:[{item_id:a.id,quantity:12,rental_rate:133.30},{item_id:a.id,quantity:12,rental_rate:126.60}]};
+ const checked=await service.saveMovement(dispatch,true);assert.deepEqual(checked.previews.map(p=>[p.before,p.after]),[[0,12],[12,24]]);
+ const saved=await service.saveMovement(dispatch);assert.deepEqual(saved.previews.map(p=>[p.before,p.after]),[[0,12],[12,24]]);
+ let sameRows=(await pool.query('SELECT * FROM movements WHERE challan_id=$1 ORDER BY created_at,id',[saved.challan_id])).rows;
+ assert.deepEqual(sameRows.map(m=>Number(m.rental_rate)),[133.3,126.6]);
+ const edit={id:sameRows[0].id,action:'EDIT',reason:'Separate rate lines',versions:sameRows.map(m=>({id:m.id,revision:m.revision})),date:'2026-02-01',lines:sameRows};
+ await assert.rejects(()=>correctChallan(owner,{...edit,lines:[sameRows[0],sameRows[0]]}),/saved challan line/);
+ await correctChallan(owner,edit);
+ const billed:any=await service.createInvoice({customer_id:repeated.id,period_start:'2026-02-01',period_end:'2026-02-10',gst_percent:18},true);
+ assert.equal(billed.rental_total,'31188.00');assert.deepEqual(billed.lines.map((l:any)=>l.rate).sort(),['126.6000','133.3000']);
+ const tooMany={customer_id:repeated.id,date:'2026-02-11',type:'RETURN',lines:[{item_id:a.id,quantity:13},{item_id:a.id,quantity:13}]};
+ await assert.rejects(()=>service.saveMovement(tooMany,true),/Cannot return/);await assert.rejects(()=>service.saveMovement(tooMany),/Cannot return/);
+ assert.equal((await pool.query("SELECT count(*)::int n FROM movements WHERE customer_id=$1 AND type='RETURN'",[repeated.id])).rows[0].n,0);
+ const returnedTwice=await service.saveMovement({...tooMany,lines:[{item_id:a.id,quantity:12},{item_id:a.id,quantity:12}]});
+ assert.deepEqual(returnedTwice.previews.map(p=>[p.before,p.after]),[[24,12],[12,0]]);
+ const allocation=(await pool.query('SELECT sum(a.quantity)::int qty,count(DISTINCT a.lot_id)::int lots FROM return_allocations a JOIN movements m ON m.id=a.return_id WHERE m.challan_id=$1',[returnedTwice.challan_id])).rows[0];assert.deepEqual(allocation,{qty:24,lots:2});
+ const numberPayload={customer_id:repeated.id,period_start:'2026-02-01',period_end:'2026-02-10',gst_percent:18,invoice_no:'CUSTOM/2026-001'};
+ const manual=await service.createInvoice(numberPayload);assert.ok('id' in manual);assert.equal(manual.invoice_no,'CUSTOM/2026-001');
+ await assert.rejects(()=>service.createInvoice({...numberPayload,invoice_no:'custom/2026-001'}),/already used/);
+ await assert.rejects(()=>service.createInvoice({...numberPayload,invoice_no:'bad"number'},true),/letters, numbers/);
+ await service.updateInvoice(manual.id,{...numberPayload,invoice_no:'CUSTOM/2026-002'});
+ assert.equal((await pool.query('SELECT invoice_no FROM invoices WHERE id=$1',[manual.id])).rows[0].invoice_no,'CUSTOM/2026-002');
+ await service.updateInvoice(manual.id,{...numberPayload,invoice_no:''});
+ assert.equal((await pool.query('SELECT invoice_no FROM invoices WHERE id=$1',[manual.id])).rows[0].invoice_no,'CUSTOM/2026-002');
+ const {today}=await import('../src/lib/engine');const year=Number(today().slice(0,4))-(Number(today().slice(5,7))<4?1:0),prefix=`JE/${String(year).slice(2)}-${String(year+1).slice(2)}/`;
+ const seq=(await pool.query('SELECT last_value,is_called FROM invoice_number')).rows[0];const next=Number(seq.last_value)+(seq.is_called?1:0);
+ await service.createInvoice({...numberPayload,invoice_no:prefix+next});
+ const automatic=await service.createInvoice({...numberPayload,invoice_no:''});assert.ok('id' in automatic);assert.equal(automatic.invoice_no,prefix+(next+1));
+ await assert.rejects(()=>service.updateInvoice(automatic.id,{...numberPayload,invoice_no:'CUSTOM/2026-002'}),/already used/);
+ await service.finalizeInvoice(manual.id,owner);
+ await assert.rejects(()=>service.updateInvoice(manual.id,{...numberPayload,invoice_no:'CHANGED'}),/locked/);
+ for(const [rate,expected,adjustment] of [[1.32,'1.00','-0.32'],[1.50,'2.00','0.50'],[1.63,'2.00','0.37'],[0.32,'0.00','-0.32']] as const){
+  const roundingCustomer=await service.saveCustomer({name:'Rounding '+rate,locking_days:0});
+  await service.saveMovement({customer_id:roundingCustomer.id,date:'2026-03-01',type:'DISPATCH',lines:[{item_id:a.id,quantity:1,rental_rate:rate}]});
+  const payload={customer_id:roundingCustomer.id,period_start:'2026-03-01',period_end:'2026-03-01',gst_percent:0};
+  const preview:any=await service.createInvoice(payload,true);assert.equal(preview.grand_total,expected);assert.equal(preview.round_off,adjustment);
+  const draft=await service.createInvoice(payload);assert.ok('id' in draft);
+  // Simulate an existing draft created before rounding was introduced.
+  await pool.query("UPDATE invoices SET grand_total=subtotal+gst_amount,snapshot=(snapshot-'round_off')||jsonb_build_object('grand_total',(subtotal+gst_amount)::text) WHERE id=$1",[draft.id]);
+  await service.finalizeInvoice(draft.id,owner);
+  const final=(await pool.query('SELECT * FROM invoices WHERE id=$1',[draft.id])).rows[0];assert.equal(final.grand_total,expected);assert.equal(final.snapshot.round_off,adjustment);
+  const voucher=(await pool.query('SELECT * FROM rental_acc_vouchers WHERE source_invoice_id=$1',[draft.id])).rows[0];assert.ok(voucher);
+  const roundLine=voucher.lines.find((l:any)=>l.name==='Rental invoice round off');assert.equal(Number(roundLine.credit)-Number(roundLine.debit),Number(adjustment));
+  const party=voucher.lines.find((l:any)=>l.customer_id===roundingCustomer.id);assert.equal(Number(party?.debit||0),Number(expected));
+  const stable=JSON.stringify(final.snapshot);await service.finalizeInvoice(draft.id,owner);assert.equal(JSON.stringify((await pool.query('SELECT snapshot FROM invoices WHERE id=$1',[draft.id])).rows[0].snapshot),stable);
+ }
  console.log('ERP integration passed: atomic challan add/remove/delete, stale edits, invalid returns, role changes, overrides, password reset, deactivation, quotation editing and GST splits.');
 }finally{await pool.end();await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`);await admin.end();}

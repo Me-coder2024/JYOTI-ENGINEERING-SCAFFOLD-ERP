@@ -21,7 +21,8 @@ export async function correctChallan(user:User,input:unknown){
   if(locked)throw new AccessError('This challan affects finalized invoice '+locked.invoice_no+'. Use an accounting adjustment.',409);
   const next:any[]=[],batch=first.challan_id||randomUUID();
   if(d.action==='EDIT'){
-   if(new Set(d.lines!.map(l=>l.item_id)).size!==d.lines!.length)throw new AccessError('Choose each item only once.');
+   const existingIds=d.lines!.flatMap(l=>l.id?[l.id]:[]);
+   if(new Set(existingIds).size!==existingIds.length)throw new AccessError('Each saved challan line can only be included once.');
    const customer=(await db.query('SELECT locking_days FROM customers WHERE id=$1',[first.customer_id])).rows[0];
    for(const line of d.lines!){
     const previous=line.id?old.find(m=>m.id===line.id):undefined;

@@ -217,7 +217,7 @@ function MovementEditor({data,initial,busy,onSave,renderCreate,draftSlot}:{data:
   </div>
   {error&&<div className="alert error" role="alert">{error}<p>Your entered details are still here. Review the message above, correct the entry if needed, then retry the check.</p><button type="button" className="text-button" onClick={()=>setRetry(n=>n+1)}>Retry check</button></div>}
   {loading&&<p className="muted">Checking balances and rates…</p>}
-  {preview?.payloadKey===payloadKey&&preview?.previews.map((p:RecordData)=><div className="balance-preview" key={p.item_id}>
+  {preview?.payloadKey===payloadKey&&preview?.previews.map((p:RecordData,index:number)=><div className="balance-preview" key={index}>
    <strong>{p.name}</strong>
    <div>{p.before} at site <ArrowRight size={16}/><b>{p.after} after {isReturn?'inward challan':'outward challan'}</b></div>
    {p.rental_rate!=null&&<small>Agreed rental rate: {currency(p.rental_rate)} per piece per day.</small>}

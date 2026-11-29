@@ -1,3 +1,4 @@
+import {roundDraft} from '@/rental/invoice-rounding';
 import {filterState,authorizeRequest} from '@/shared/request-access';
 import {withInvoiceCompany} from '@/rental/invoice-company';
 import {requireApi,errorResponse} from '@/shared/guards';
@@ -24,7 +25,7 @@ export async function GET(req:NextRequest,{params}:{params:Promise<{path:string[
   if(path[0]==='invoices' && path[1]) {
    let invoice=(await pool.query('SELECT * FROM invoices WHERE id=$1',[path[1]])).rows[0];
    if(!invoice) return NextResponse.json({error:'Invoice not found.'},{status:404});
-   invoice=withInvoiceCompany(invoice,(await pool.query('SELECT * FROM company WHERE id=1')).rows[0]||{});
+   invoice=withInvoiceCompany(roundDraft(invoice),(await pool.query('SELECT * FROM company WHERE id=1')).rows[0]||{});
    invoice.payments=(await pool.query('SELECT * FROM ('+paymentRowsSql+') p WHERE invoice_id=$1 ORDER BY date,voucher_no',[invoice.id])).rows;
    Object.assign(invoice,paymentSummary(invoice.grand_total,invoice.payments));
    if(path[2]==='pdf') return new Response(new Uint8Array(await (await import('@/lib/documents')).makePdf(invoice)),{headers:{'Content-Type':'application/pdf','Content-Disposition':`${req.nextUrl.searchParams.get('preview')==='1'?'inline':'attachment'}; filename="${invoice.invoice_no.replaceAll('/','-')}.pdf"`,'Cache-Control':'private, no-store'}});
