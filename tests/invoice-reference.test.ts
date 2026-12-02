@@ -9,7 +9,7 @@ test('invoice Excel preserves rates, billing periods and allocated payments',asy
  const b=new ExcelJS.Workbook();await b.xlsx.load(Buffer.from(await invoiceExcel(invoice)) as any);
  const rows=b.getWorksheet('Invoice')!.getSheetValues() as any[];
  const material=rows.find(r=>r?.[1]==='Scaffolding pipe');assert.equal(material[7],1.2345);assert.equal(material[5],30);assert.equal(material[9],3703.5);
- assert.equal(rows.find(r=>r?.[1]==='Outstanding')[9],3370);assert.equal(rows.find(r=>r?.[1]==='Round Off')[9],-0.13);
+ assert.equal(rows.find(r=>r?.[1]==='Net Amount')[9],4370);assert.ok(!rows.some(r=>r?.[1]==='Outstanding'));assert.equal(rows.find(r=>r?.[1]==='Round Off')[9],-0.13);
  assert.equal(b.getWorksheet('Payment history')!.getRow(2).getCell(2).value,'RV-1');
 });
 test('reference invoice generates A4 and paginates rental history without changing input',async()=>{
@@ -34,4 +34,18 @@ test('HSN summary includes damages and reconciles rounded tax components',async(
  assert.deepEqual(result.map(r=>[r.hsn,r.taxable]),[['A','0.06'],['B','0.03']]);
  assert.equal(result.reduce((n,r)=>n+Number(r.total),0),0.02);
  for(const i of [0,1])assert.equal(result.reduce((n,r)=>n+Number(r.components[i]),0),0.01);
+});
+
+test('invoice uses GST billing address and blank site falls back to the same address',async()=>{
+ const text=await pdfText({...invoice,snapshot:{...invoice.snapshot,site_name:'Ledger site name',document_details:{ship_to:'   '}}});
+ assert.match(text,/Buyer \(Bill to\)\nExample customer\nSample address/);
+ assert.match(text,/Consignee \(Ship to\)\nExample customer\nSample address/);
+ assert.doesNotMatch(text,/Ledger site name|Rental subtotal|Taxable subtotal|Grand Total|Payment Received|Outstanding/);
+ for(const label of ['Total Amount','Taxable Amount','CGST 9%','SGST 9%','Round Off','Net Amount','Amount in words:'])assert.ok(text.includes(label),label);
+});
+test('discount is shown before taxable amount and declaration is independent of terms',async()=>{
+ const snapshot={...invoice.snapshot,discount_amount:100,subtotal:'3603.50',gst_amount:'648.63',grand_total:'4252.13',company:{...invoice.snapshot.company,invoice_declaration:'Invoice declaration text',terms:'Quotation terms only'}};
+ const text=await pdfText({...invoice,snapshot});assert.ok(text.indexOf('Discount')<text.indexOf('Taxable Amount'));assert.match(text,/-100.00/);assert.match(text,/4252.00/);assert.match(text,/Invoice declaration text/);assert.doesNotMatch(text,/Quotation terms only/);
+ const {invoiceTaxSummary}=await import('../src/rental/invoice-reference');const grouped=invoiceTaxSummary({...snapshot,lines:[{hsn:'A',amount:2000},{hsn:'B',amount:1703.5}]});
+ assert.equal(grouped.reduce((s,r)=>s+Number(r.taxable),0),3603.5);assert.equal(grouped.reduce((s,r)=>s+Number(r.total),0),648.63);
 });

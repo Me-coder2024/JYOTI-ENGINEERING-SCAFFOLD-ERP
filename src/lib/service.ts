@@ -1,3 +1,4 @@
+import {discountedTotals} from '@/rental/invoice-discount';
 import {roundInvoice} from '@/rental/invoice-rounding';
 import {invoiceTax} from '@/rental/invoice-tax';
 import Decimal from 'decimal.js';
@@ -112,7 +113,7 @@ export async function saveMovement(input: unknown, preview=false) {
    return {previews,reference,challan_id:challanId};
  }, preview);
 }
-const invoiceSchema=z.object({site_name:z.string().trim().max(200).optional(),customer_id:uuid,period_start:date,period_end:date,gst_percent:z.coerce.number().min(0).max(100),notes:text.default(''),document_details:z.object({ship_to:text.max(2000).default(''),delivery_note:text.max(200).default(''),delivery_date:z.union([date,z.literal('')]).default(''),payment_terms:text.max(200).default(''),reference:text.max(200).default(''),other_references:text.max(200).optional(),dispatch_document:text.max(200).default(''),dispatched_through:text.max(200).default(''),destination:text.max(200).default(''),lr_number:text.max(200).default(''),vehicle_no:text.max(200).default(''),delivery_terms:text.max(1000).default(''),place_of_supply:text.max(200).default(''),tax_mode:z.enum(['GST','CGST_SGST','IGST']).default('GST')}).prefault({})});
+const invoiceSchema=z.object({discount_amount:z.coerce.number().min(0).max(999999999).refine(v=>new Decimal(v).decimalPlaces()<=2,'Use up to two decimal places for the discount.').optional(),site_name:z.string().trim().max(200).optional(),customer_id:uuid,period_start:date,period_end:date,gst_percent:z.coerce.number().min(0).max(100),notes:text.default(''),document_details:z.object({ship_to:text.max(2000).default(''),delivery_note:text.max(200).default(''),delivery_date:z.union([date,z.literal('')]).default(''),payment_terms:text.max(200).default(''),reference:text.max(200).default(''),other_references:text.max(200).optional(),dispatch_document:text.max(200).default(''),dispatched_through:text.max(200).default(''),destination:text.max(200).default(''),lr_number:text.max(200).default(''),vehicle_no:text.max(200).default(''),delivery_terms:text.max(1000).default(''),place_of_supply:text.max(200).default(''),tax_mode:z.enum(['GST','CGST_SGST','IGST']).default('GST')}).prefault({})});
 async function calculateInvoice(db: PoolClient, input: unknown) {
  const d=invoiceSchema.parse(input);
  if(d.period_start>d.period_end) throw new Error('Period start must be before period end.');
@@ -134,6 +135,7 @@ async function calculateInvoice(db: PoolClient, input: unknown) {
  }
  if(!lines.length&&!damages.length) throw new Error('There are no billable items or damage charges in this period.');
  const result={...d,billing_scope:d.site_name===undefined?'company':'site',company,customer,lines,damages,...totals(lines.map(l=>String(l.amount)),damages.map(l=>String(l.amount)),String(d.gst_percent))};
+ if(d.discount_amount!==undefined)Object.assign(result,discountedTotals(result.subtotal,d.gst_percent,d.discount_amount));
  const tax=invoiceTax(result);return {...roundInvoice(result),tax,document_details:{...d.document_details,tax_mode:tax.tax_mode}};
 }
 const invoiceNumberInput=z.object({invoice_no:z.string().trim().max(80).regex(/^[A-Za-z0-9/-]*$/,'Use letters, numbers, / or - for the invoice number.').optional()});
@@ -171,9 +173,9 @@ export async function finalizeInvoice(id:string,user:User) {
    if(invoice.status==='FINAL') {await postInvoice(db,user,invoice);return {id};}
    const overlap=(await db.query(`SELECT invoice_no FROM invoices WHERE customer_id=$1 AND status='FINAL' AND period_start<=$3 AND period_end>=$2 AND ($4='company' OR snapshot->>'billing_scope'='company' OR COALESCE(snapshot->>'site_name','')=$5)`,[invoice.customer_id,invoice.period_start,invoice.period_end,invoice.snapshot.billing_scope||'company',invoice.snapshot.site_name||''])).rows;
    if(overlap.length) throw new Error(`Period overlaps ${overlap[0].invoice_no}.`);
-   const fresh=await calculateInvoice(db,{...invoice,site_name:invoice.snapshot.site_name,document_details:invoice.snapshot.document_details});
+   const fresh=await calculateInvoice(db,{...invoice,discount_amount:invoice.snapshot.discount_amount,site_name:invoice.snapshot.site_name,document_details:invoice.snapshot.document_details});
    if(!invoice.snapshot.billing_scope)delete (fresh as any).billing_scope;
-   const saved=roundInvoice(invoice.snapshot);
+   const saved=roundInvoice({...invoice.snapshot,company:{...invoice.snapshot.company,invoice_declaration:fresh.company.invoice_declaration}});
    if(JSON.stringify(fresh)!==JSON.stringify(saved)) {
      // JSONB key order is not stable: compare canonicalized snapshots.
      const stable=(v:unknown):string=>JSON.stringify(v,(_k,val)=>val&&typeof val==='object'&&!Array.isArray(val)?Object.fromEntries(Object.entries(val).sort(([a],[b])=>a.localeCompare(b))):val);
@@ -201,8 +203,8 @@ export async function updateInvoice(id:string,input:unknown) {
  });
 }
 export async function saveCompany(input:unknown) {
- const d=z.object({name:text.min(1),unit1:text,unit2:text,mobile:text,email:text,website:text,gst_no:text,bank_name:text,bank_account:text,bank_ifsc:text,logo:z.string().max(700000).refine(v=>!v||/^data:image\/(png|jpeg|webp);base64,/.test(v),'Upload a PNG, JPEG or WebP logo'),gst_percent:z.coerce.number().min(0).max(100),terms:text}).parse(input);
- return transaction(async db=>{ await db.query(`UPDATE company SET name=$1,unit1=$2,unit2=$3,mobile=$4,email=$5,website=$6,gst_no=$7,bank_name=$8,bank_account=$9,bank_ifsc=$10,logo=$11,gst_percent=$12,terms=$13 WHERE id=1`,Object.values(d));await audit(db,'COMPANY_SAVE','1',d);return {ok:true}; });
+ const d=z.object({name:text.min(1),unit1:text,unit2:text,mobile:text,email:text,website:text,gst_no:text,bank_name:text,bank_account:text,bank_ifsc:text,logo:z.string().max(700000).refine(v=>!v||/^data:image\/(png|jpeg|webp);base64,/.test(v),'Upload a PNG, JPEG or WebP logo'),gst_percent:z.coerce.number().min(0).max(100),terms:text,invoice_declaration:text.optional()}).parse(input);
+ return transaction(async db=>{ await db.query(`UPDATE company SET name=$1,unit1=$2,unit2=$3,mobile=$4,email=$5,website=$6,gst_no=$7,bank_name=$8,bank_account=$9,bank_ifsc=$10,logo=$11,gst_percent=$12,terms=$13,invoice_declaration=COALESCE($14,invoice_declaration) WHERE id=1`,[d.name,d.unit1,d.unit2,d.mobile,d.email,d.website,d.gst_no,d.bank_name,d.bank_account,d.bank_ifsc,d.logo,d.gst_percent,d.terms,d.invoice_declaration??null]);await audit(db,'COMPANY_SAVE','1',d);return {ok:true}; });
 }
 export async function saveQuotation(input:unknown) {
  const d=z.object({id:uuid.optional(),customer_id:uuid,date,deposit:amount,terms:text,pdc_terms:text.default(''),reference:z.string().trim().max(80).default(''),gst_percent:z.coerce.number().min(0).max(100).optional(),dispatch_days:z.coerce.number().int().min(0).max(365).default(7),required_documents:text.default(''),lines:z.array(z.object({item_id:uuid,quantity:z.coerce.number().int().positive(),rate:amount})).min(1)}).parse(input);

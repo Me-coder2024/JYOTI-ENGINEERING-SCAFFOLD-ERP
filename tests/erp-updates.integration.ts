@@ -94,5 +94,27 @@ try{
   const party=voucher.lines.find((l:any)=>l.customer_id===roundingCustomer.id);assert.equal(Number(party?.debit||0),Number(expected));
   const stable=JSON.stringify(final.snapshot);await service.finalizeInvoice(draft.id,owner);assert.equal(JSON.stringify((await pool.query('SELECT snapshot FROM invoices WHERE id=$1',[draft.id])).rows[0].snapshot),stable);
  }
+ // Discounts reduce taxable value before GST; declarations are separate settings.
+ const discountCustomer=await service.saveCustomer({name:'Discount customer',locking_days:0,address:'GST billing address'});
+ await service.saveMovement({customer_id:discountCustomer.id,date:'2026-04-01',type:'DISPATCH',lines:[{item_id:a.id,quantity:1,rental_rate:100.28}]});
+ const discountPayload={customer_id:discountCustomer.id,period_start:'2026-04-01',period_end:'2026-04-01',gst_percent:18,discount_amount:10};
+ const discounted:any=await service.createInvoice(discountPayload,true);
+ assert.equal(discounted.rental_total,'100.28');assert.equal(discounted.subtotal,'90.28');assert.equal(discounted.gst_amount,'16.25');assert.equal(discounted.grand_total,'107.00');
+ const discountInvoice=await service.createInvoice(discountPayload);assert.ok('id' in discountInvoice);
+ await service.updateInvoice(discountInvoice.id,{...discountPayload,discount_amount:20});
+ let discountedRow=(await pool.query('SELECT * FROM invoices WHERE id=$1',[discountInvoice.id])).rows[0];assert.equal(discountedRow.snapshot.discount_amount,20);assert.equal(discountedRow.subtotal,'80.28');assert.equal(discountedRow.gst_amount,'14.45');assert.equal(discountedRow.grand_total,'95.00');
+ const interstateDiscount:any=await service.createInvoice({...discountPayload,document_details:{place_of_supply:'Maharashtra'}},true);assert.equal(interstateDiscount.tax.tax_mode,'IGST');assert.equal(interstateDiscount.tax.components[0].amount,'16.25');
+ for(const discount_amount of [-1,100.29,1.123])await assert.rejects(()=>service.updateInvoice(discountInvoice.id,{...discountPayload,discount_amount}));
+ const company=(await pool.query('SELECT * FROM company WHERE id=1')).rows[0];
+ await service.saveCompany({...company,logo:company.logo||'',terms:'Quotation-specific terms',invoice_declaration:'Custom invoice declaration'});
+ assert.equal((await pool.query('SELECT invoice_declaration FROM company WHERE id=1')).rows[0].invoice_declaration,'Custom invoice declaration');
+ await service.updateInvoice(discountInvoice.id,{...discountPayload,discount_amount:20});
+ await service.saveCompany({...company,logo:company.logo||'',terms:'Quotation-specific terms',invoice_declaration:'Updated draft declaration'});
+ await service.finalizeInvoice(discountInvoice.id,owner);
+ discountedRow=(await pool.query('SELECT * FROM invoices WHERE id=$1',[discountInvoice.id])).rows[0];assert.equal(discountedRow.snapshot.company.invoice_declaration,'Updated draft declaration');assert.equal(discountedRow.snapshot.discount_amount,20);
+ const discountVoucher=(await pool.query('SELECT * FROM rental_acc_vouchers WHERE source_invoice_id=$1',[discountInvoice.id])).rows[0];assert.equal(Number(discountVoucher.lines.find((l:any)=>l.group_name==='Sales Accounts').credit),80.28);assert.equal(Number(discountVoucher.lines.find((l:any)=>l.group_name==='Duties & Taxes').credit),14.45);
+ await assert.rejects(()=>service.updateInvoice(discountInvoice.id,{...discountPayload,discount_amount:0}),/locked/);
+ await service.saveCompany({...company,logo:company.logo||'',terms:'Quotation-specific terms',invoice_declaration:'Future invoices only'});
+ assert.equal((await pool.query('SELECT snapshot FROM invoices WHERE id=$1',[discountInvoice.id])).rows[0].snapshot.company.invoice_declaration,'Updated draft declaration');
  console.log('ERP integration passed: atomic challan add/remove/delete, stale edits, invalid returns, role changes, overrides, password reset, deactivation, quotation editing and GST splits.');
 }finally{await pool.end();await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`);await admin.end();}

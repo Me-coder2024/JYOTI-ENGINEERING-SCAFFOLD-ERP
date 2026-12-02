@@ -5,7 +5,6 @@ import {PDFDocument,StandardFonts,rgb,type PDFPage,type PDFImage} from 'pdf-lib'
 import ExcelJS from 'exceljs';
 import Decimal from 'decimal.js';
 import {amountWords} from './print-documents';
-import {paymentSummary} from './payments';
 type Row=Record<string,any>;
 const money=(n:unknown)=>new Decimal(String(n||0)).toFixed(2);
 const clean=(s:unknown)=>String(s??'').replaceAll('₹','INR ').replaceAll('×','x').replace(/[–—]/g,'-').replace(/[^\x20-\x7e\n]/g,'');
@@ -14,12 +13,20 @@ export function invoiceRows(s:Row):any[][]{return [...s.lines.map((r:Row)=>[[r.n
 export function invoiceTaxSummary(s:Row){
  const tax=invoiceTax(s),groups=new Map<string,Decimal>();
  for(const r of [...s.lines,...(s.damages||[])])groups.set(r.hsn||'',(groups.get(r.hsn||'')||new Decimal(0)).add(r.amount));
- const entries=[...groups],allocated=tax.components.map(()=>new Decimal(0)),base=new Decimal(s.subtotal||0);
- return entries.map(([hsn,value],index)=>{const components=tax.components.map((t,i)=>{const amount=index===entries.length-1?new Decimal(t.amount).sub(allocated[i]):base.isZero()?new Decimal(0):value.mul(t.amount).div(base).toDecimalPlaces(2);allocated[i]=allocated[i].add(amount);return amount.toFixed(2);});return {hsn,taxable:value.toFixed(2),components,total:components.reduce((sum,a)=>sum.add(a),new Decimal(0)).toFixed(2)};});
+ const entries=[...groups],gross=entries.reduce((sum,[,v])=>sum.add(v),new Decimal(0)),base=new Decimal(s.subtotal||0);
+ let cumulativeGross=new Decimal(0),allocatedBase=new Decimal(0);const allocatedTax=tax.components.map(()=>new Decimal(0));
+ return entries.map(([hsn,value],index)=>{
+  cumulativeGross=cumulativeGross.add(value);
+  // Allocate the discounted taxable amount across HSN groups, retaining exact totals.
+  const cumulativeBase=index===entries.length-1?base:gross.isZero()?new Decimal(0):cumulativeGross.mul(base).div(gross).toDecimalPlaces(2);
+  const taxable=cumulativeBase.sub(allocatedBase);allocatedBase=cumulativeBase;
+  const components=tax.components.map((t,i)=>{const cumulativeTax=index===entries.length-1?new Decimal(t.amount):base.isZero()?new Decimal(0):cumulativeBase.mul(t.amount).div(base).toDecimalPlaces(2);const amount=cumulativeTax.sub(allocatedTax[i]);allocatedTax[i]=cumulativeTax;return amount.toFixed(2);});
+  return {hsn,taxable:taxable.toFixed(2),components,total:components.reduce((sum,a)=>sum.add(a),new Decimal(0)).toFixed(2)};
+ });
 }
 export async function referenceInvoicePdf(record:Row){
  record=roundDraft(record);
- const s=record.snapshot,c=s.company,b=s.customer,d={...s.document_details,tax_mode:invoiceTax(s).tax_mode},payments=record.payments||[],summary=paymentSummary(s.grand_total,payments);
+ const s=record.snapshot,c=s.company,b=s.customer,d={...s.document_details,tax_mode:invoiceTax(s).tax_mode},payments=record.payments||[];
  const doc=await PDFDocument.create(),font=await doc.embedFont(StandardFonts.Helvetica),bold=await doc.embedFont(StandardFonts.HelveticaBold);
  let logo:PDFImage|undefined;try{logo=c.logo?.startsWith('data:image/jpeg;')?await doc.embedJpg(Buffer.from(c.logo.split(',')[1],'base64')):await doc.embedPng(c.logo?.startsWith('data:image/png;')?Buffer.from(c.logo.split(',')[1],'base64'):await readFile('public/branding/jyoti-logo.png'));}catch{}
  let page:PDFPage,y=0;const left=24,right=571,width=547;
@@ -31,7 +38,7 @@ export async function referenceInvoicePdf(record:Row){
  const widths=[239,35,50,50,25,45,30,73];
  function next(fullDetails=false,items=true){page=doc.addPage([595.28,841.89]);
   const name=clean(c.name||'JYOTI ENGINEERING');
-  const details=[c.business_description||'Scaffolding Material On Hire Bases',c.unit1,c.unit2,
+  const details=[c.unit1,c.unit2,
    [c.mobile?'Phone / Mobile: '+c.mobile:'',c.gst_no?'State Code: '+String(c.gst_no).slice(0,2):''].filter(Boolean).join('    '),
    c.email?'Email: '+c.email:'',c.website?'Web: '+c.website:''].filter(Boolean).join('\n');
   const headerHeight=Math.max(96,38+wrap(details,449,8).length*11);
@@ -44,18 +51,17 @@ export async function referenceInvoicePdf(record:Row){
   y=titleTop-24;
   if(fullDetails){
    const state=(party:Row)=>[party.state_name||stateName(party.state_code||String(party.gst_no||'').slice(0,2)), 'Code: '+(party.state_code||String(party.gst_no||'').slice(0,2)||'')].filter(Boolean).join(', ');
-   const supplier=[c.name,c.unit1,c.unit2,'GSTIN/UIN: '+(c.gst_no||''),'State: '+state(c)].filter(Boolean).join('\n');
-   const ship=['Consignee (Ship to)',b.name,d.ship_to||b.address,s.site_name?'Site: '+s.site_name:'','GSTIN/UIN: '+(b.gst_no||''),'State: '+state(b)].filter(Boolean).join('\n');
+   const ship=['Consignee (Ship to)',b.name,String(d.ship_to||'').trim()||b.address,'GSTIN/UIN: '+(b.gst_no||''),'State: '+state(b)].filter(Boolean).join('\n');
    const buyer=['Buyer (Bill to)',b.name,b.address,'GSTIN/UIN: '+(b.gst_no||''),'State: '+state(b),'Place of Supply: '+(d.place_of_supply||b.place_of_supply||stateName(invoiceTax(s).place_of_supply_state))].filter(Boolean).join('\n');
-   const blocks=[supplier,ship,buyer],heights=blocks.map(v=>wrap(v,290).length*11+10),totalHeight=heights.reduce((a,b)=>a+b,0);
-   let top=y;blocks.forEach((v,i)=>{box(left,top,300,heights[i]);text(v,left+5,top-5,290);top-=heights[i];});
+   const blocks=[buyer,ship],heights=blocks.map(v=>wrap(v,290).length*11+10),totalHeight=heights.reduce((a,b)=>a+b,0);
    const fields=[['Invoice No.',record.invoice_no,'Dated',date(record.generated_at instanceof Date?record.generated_at.toISOString():record.generated_at)],['Delivery Note',d.delivery_note,'Mode/Terms of Payment',d.payment_terms],['Reference No. & Date',d.reference,'Other References',d.other_references],['Dispatch Doc No.',d.dispatch_document,'Delivery Note Date',date(d.delivery_date)],['Dispatched through',[d.dispatched_through,d.lr_number?'LR: '+d.lr_number:'',d.vehicle_no?'Vehicle: '+d.vehicle_no:''].filter(Boolean).join('\n'),'Destination',d.destination]];
    const fieldHeights=fields.map(f=>Math.max(34,...[f[0]+'\n'+(f[1]||''),f[2]+'\n'+(f[3]||'')].map(v=>wrap(v,115.5).length*11+8)));
    const termsHeight=Math.max(34,wrap('Terms of Delivery\n'+(d.delivery_terms||''),237).length*11+8);
    const rightHeight=fieldHeights.reduce((a,b)=>a+b,0)+termsHeight;
+   heights[heights.length-1]+=Math.max(0,rightHeight-totalHeight);
+   let top=y;blocks.forEach((v,i)=>{box(left,top,300,heights[i]);text(v,left+5,top-5,290);top-=heights[i];});
    top=y;fields.forEach((f,i)=>{for(let col=0;col<2;col++){box(324+col*123.5,top,123.5,fieldHeights[i]);text(f[col*2]+'\n'+(f[col*2+1]||''),328+col*123.5,top-4,115.5);}top-=fieldHeights[i];});
    box(324,top,247,Math.max(termsHeight,totalHeight-(y-top)));text('Terms of Delivery\n'+(d.delivery_terms||''),329,top-5,237);
-   if(rightHeight>totalHeight)box(left,y-totalHeight,300,rightHeight-totalHeight);
    y-=Math.max(totalHeight,rightHeight);
   }else{row(['Invoice No.: '+record.invoice_no,'Date: '+date(record.generated_at instanceof Date?record.generated_at.toISOString():record.generated_at)],[350,197]);}
   if(items)row(['Item Name','HSN/\nSAC\nCode','From Date','To Date','Day','Hire\nPer Day\nPer Pcs','GST\n%','Amount'],widths);
@@ -96,11 +102,11 @@ export async function referenceInvoicePdf(record:Row){
  function ensure(height:number){if(y-height<42)next(false,false);}
  function fullBlock(value:string,size=8){const lines=wrap(value,width-10,size);while(lines.length){if(y<65)next(false,false);const count=Math.max(1,Math.min(lines.length,Math.floor((y-42-10)/(size+3))));const part=lines.splice(0,count),h=part.length*(size+3)+10;box(left,y,width,h);text(part.join('\n'),left+5,y-5,width-10,size);y-=h;}}
  const tax=invoiceTax(s);
- const totals:unknown[][]=[['Rental subtotal',money(s.rental_total)]];
- if(Number(s.damage_total))totals.push(['Damage charges',money(s.damage_total)]);
- totals.push(['Taxable subtotal',money(s.subtotal)],...tax.components.map(t=>[t.name+' '+t.rate+'%',t.amount]),...(s.round_off!==undefined?[["Round Off",(Number(s.round_off)>0?'+':'')+money(s.round_off)]]:[]),['Grand Total',money(s.grand_total)],['Payment Received',summary.paid],['Outstanding',summary.outstanding]);
+ const totals:unknown[][]=[['Total Amount',money(new Decimal(s.rental_total||0).add(s.damage_total||0))]];
+ if(Number(s.discount_amount))totals.push(['Discount', '-'+money(s.discount_amount)]);
+ totals.push(['Taxable Amount',money(s.subtotal)],...tax.components.map(t=>[t.name+' '+t.rate+'%',t.amount]),['Round Off',(Number(s.round_off)>0?'+':'')+money(s.round_off)],['Net Amount',money(s.grand_total)]);
  for(const values of totals){ensure(22);row(values,[447,100],true);}
- fullBlock('Amount chargeable (in words): '+amountWords(s.grand_total));
+ fullBlock('Amount in words: '+amountWords(s.grand_total));
  const groups=invoiceTaxSummary(s),local=tax.tax_mode==='CGST_SGST';
  const taxWidths=local?[157,80,42,70,42,70,86]:[207,100,65,85,90];
  function taxHeader(){
@@ -108,14 +114,14 @@ export async function referenceInvoicePdf(record:Row){
   for(const [x,w,label] of [[left,taxWidths[0],'HSN/SAC'],[left+taxWidths[0],taxWidths[1],'Taxable Value'],[left+base+(local?224:150),taxWidths.at(-1)!,'Total Tax Amount']] as const){box(x,y,w,h);text(label,x+4,y-4,w-8,8,true);}
   tax.components.forEach((t,i)=>{const x=left+base+i*span;box(x,y,span,16);centered(t.name==='SGST'?'SGST/UTGST':t.name,x,y-3,span,8,true);const rateWidth=local?42:65;box(x,y-16,rateWidth,20);box(x+rateWidth,y-16,span-rateWidth,20);text('Rate',x+4,y-20,rateWidth-8,8,true);text('Amount',x+rateWidth+4,y-20,span-rateWidth-8,8,true);});y-=h;
  }
- const lowerHeight=36+(groups.length+1)*22+wrap('Tax Amount (in words): '+amountWords(s.gst_amount),width-10).length*11+10+Math.max(wrap('Declaration\n'+(c.terms||''),270).length*11+10,145)+22;
+ const lowerHeight=36+(groups.length+1)*22+wrap('Tax Amount (in words): '+amountWords(s.gst_amount),width-10).length*11+10+Math.max(wrap('Declaration\n'+(c.invoice_declaration??c.terms??''),270).length*11+10,145)+22;
  ensure(Math.min(lowerHeight,560));taxHeader();
  for(const g of groups){if(y<64){next(false,false);taxHeader();}row(local?[g.hsn,g.taxable,tax.components[0].rate+'%',g.components[0],tax.components[1].rate+'%',g.components[1],g.total]:[g.hsn,g.taxable,tax.components[0].rate+'%',g.components[0],g.total],taxWidths);}
  ensure(22);row(local?['Total',money(s.subtotal),'',tax.components[0].amount,'',tax.components[1].amount,money(s.gst_amount)]:['Total',money(s.subtotal),'',tax.components[0].amount,money(s.gst_amount)],taxWidths,true);
  fullBlock('Tax Amount (in words): '+amountWords(s.gst_amount));
  if(s.notes)fullBlock('Note: '+s.notes);
  if(payments.length)fullBlock('Receipt Detail: '+payments.map((p:Row)=>`${date(p.date)} ${p.voucher_no}: INR ${money(p.total)}`).join('\n'));
- const declaration=wrap('Declaration\n'+(c.terms||''),270);
+ const declaration=wrap('Declaration\n'+(c.invoice_declaration??c.terms??''),270);
  const bank=wrap(["Company's Bank Details", "A/c Holder's Name: "+(c.bank_account_holder||c.name||''),'Bank Name: '+(c.bank_name||''),'A/c No.: '+(c.bank_account||''),'Branch & IFS Code: '+[c.bank_branch,c.bank_ifsc].filter(Boolean).join(' / ')].join('\n'),257);
  // Split unusually long declarations rather than clipping signatures or footer.
  while(declaration.length>25){ensure(285);const part=declaration.splice(0,25);fullBlock(part.join('\n'));}
@@ -142,17 +148,19 @@ export async function invoiceExcel(record:Row){
  sheet.columns=[32,15,15,15,10,12,16,12,18].map(width=>({width}));
  const line=(value:string)=>{const r=sheet.addRow([value]);sheet.mergeCells(r.number,1,r.number,9);r.alignment={wrapText:true,vertical:'middle'};r.height=Math.max(23,Math.ceil(value.length/110)*16);return r;};
  line(c.name).font={bold:true,size:18};line([c.unit1,c.unit2,c.mobile,c.email].filter(Boolean).join(' | '));line('TAX INVOICE '+record.invoice_no+' | '+record.status+' | '+date(record.generated_at instanceof Date?record.generated_at.toISOString():record.generated_at));
- line('Customer: '+b.name);if(s.site_name)line('Site: '+s.site_name);line('Address: '+(b.address||''));line('Customer GST: '+(b.gst_no||'-')+' | State: '+(b.state_code||'-'));line('Company GST: '+(c.gst_no||'-'));line('Billing period: '+s.period_start+' to '+s.period_end);
+ line('Customer: '+b.name);if(s.site_name)line('Site: '+s.site_name);line('Bill to: '+(b.address||''));line('Ship to: '+(String(s.document_details?.ship_to||'').trim()||b.address||''));line('Customer GST: '+(b.gst_no||'-')+' | State: '+(b.state_code||'-'));line('Company GST: '+(c.gst_no||'-'));line('Billing period: '+s.period_start+' to '+s.period_end);
  const header=sheet.addRow(['Item Name','HSN/SAC','From Date','To Date','Days','Quantity','Hire/day/pc','GST %','Amount']);header.font={bold:true};header.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFD9D9D9'}};
  invoiceRows(s).forEach(r=>sheet.addRow(r.map((v,i)=>i>=4?Number(v):String(v))));
  sheet.getColumn(7).numFmt='0.0000';sheet.getColumn(9).numFmt='0.00';
- for(const [label,key] of [['Rental subtotal','rental_total'],['Damage charges','damage_total'],['Taxable subtotal','subtotal']])sheet.addRow([label,'','','','','','','',Number(s[key])]);
+ sheet.addRow(['Total Amount','','','','','','','',new Decimal(s.rental_total||0).add(s.damage_total||0).toNumber()]);
+ if(Number(s.discount_amount))sheet.addRow(['Discount','','','','','','','',-Number(s.discount_amount)]);
+ sheet.addRow(['Taxable Amount','','','','','','','',Number(s.subtotal)]);
  if(invoiceTax(s).tax_mode==='CGST_SGST'){const half=new Decimal(s.gst_amount).div(2).toDecimalPlaces(2);sheet.addRow(['CGST '+new Decimal(s.gst_percent).div(2)+'%','','','','','','','',half.toNumber()]);sheet.addRow(['SGST '+new Decimal(s.gst_percent).div(2)+'%','','','','','','','',new Decimal(s.gst_amount).sub(half).toNumber()]);}else sheet.addRow([(invoiceTax(s).tax_mode==='IGST'?'IGST':'GST')+' '+s.gst_percent+'%','','','','','','','',Number(s.gst_amount)]);
- if(s.round_off!==undefined)sheet.addRow(['Round Off','','','','','','','',Number(s.round_off)]);
- sheet.addRow(['Grand total','','','','','','','',Number(s.grand_total)]);
- const summary=paymentSummary(s.grand_total,record.payments||[]);sheet.addRow(['Payment received','','','','','','','',Number(summary.paid)]);sheet.addRow(['Outstanding','','','','','','','',Number(summary.outstanding)]);line('Payment status: '+summary.payment_status);line(amountWords(s.grand_total));line('Notes: '+(s.notes||''));
+ sheet.addRow(['Round Off','','','','','','','',Number(s.round_off||0)]);
+ sheet.addRow(['Net Amount','','','','','','','',Number(s.grand_total)]);
+ line('Amount in words: '+amountWords(s.grand_total));line('Notes: '+(s.notes||''));
  for(const [k,v] of Object.entries(s.document_details||{}))if(v)line(k.replaceAll('_',' ')+': '+v);
- line('Bank: '+(c.bank_name||'')+' | Account: '+(c.bank_account||'')+' | IFSC: '+(c.bank_ifsc||''));line('Terms: '+(c.terms||''));
+ line('Bank: '+(c.bank_name||'')+' | Account: '+(c.bank_account||'')+' | IFSC: '+(c.bank_ifsc||''));line('Declaration: '+(c.invoice_declaration??c.terms??''));
  const receipts=book.addWorksheet('Payment history');receipts.columns=[{header:'Date',key:'date',width:18},{header:'Voucher reference',key:'voucher_no',width:30},{header:'Amount allocated',key:'total',width:22}];for(const p of record.payments||[])receipts.addRow({...p,total:Number(p.total)});receipts.getColumn(3).numFmt='0.00';
  sheet.eachRow(r=>r.eachCell(cell=>{cell.alignment={...cell.alignment,vertical:'top',wrapText:true};cell.border={bottom:{style:'hair',color:{argb:'FFCCCCCC'}}};}));sheet.pageSetup={paperSize:9,orientation:'portrait',fitToPage:true,fitToWidth:1,fitToHeight:0,printTitlesRow:`1:${header.number}`};book.creator='Jyoti ERP';return new Uint8Array(await book.xlsx.writeBuffer());
 }

@@ -6,5 +6,6 @@ export function withInvoiceCompany(record:Row,current:Row):Row {
  for(const key of ['name','unit1','unit2','mobile','email','website','gst_no','logo','bank_name','bank_account','bank_ifsc','terms']) {
   if(!String(company[key]??'').trim()&&String(current[key]??'').trim())company[key]=current[key];
  }
+ if(record.status==='DRAFT')company.invoice_declaration=current.invoice_declaration??saved.invoice_declaration??saved.terms??'';
  return {...record,snapshot:{...record.snapshot,company}};
 }
