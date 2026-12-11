@@ -1,3 +1,4 @@
+import {invoiceDate as postingDate} from './invoice-date';
 import {randomUUID} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import Decimal from 'decimal.js';
@@ -26,7 +27,7 @@ export async function postInvoice(db:PoolClient,user:User,invoice:Record<string,
  if(Number(invoice.gst_amount)>0)lines.push({ledger_id:await account('Rental invoice GST payable','Duties & Taxes'),debit:0,credit:Number(invoice.gst_amount)});
  const adjustment=new Decimal(invoice.grand_total).sub(invoice.subtotal).sub(invoice.gst_amount);
  if(!adjustment.isZero())lines.push({ledger_id:await account('Rental invoice round off','Indirect Expenses'),debit:adjustment.isNegative()?adjustment.abs().toNumber():0,credit:adjustment.isPositive()?adjustment.toNumber():0});
- return postVoucher(user,{id:randomUUID(),type:'Sales',date:new Date(invoice.finalized_at).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'}),narration:'Rental invoice '+invoice.invoice_no,reference:invoice.invoice_no,source_invoice_id:invoice.id,lines},db);
+ return postVoucher(user,{id:randomUUID(),type:'Sales',date:postingDate(invoice),narration:'Rental invoice '+invoice.invoice_no,reference:invoice.invoice_no,source_invoice_id:invoice.id,lines},db);
 }
 
 export async function reconcileInvoices(user:User){

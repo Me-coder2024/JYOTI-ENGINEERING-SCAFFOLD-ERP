@@ -1,3 +1,4 @@
+import {companyLetterhead} from './company-letterhead';
 import {readFile} from 'node:fs/promises';
 import {PDFDocument,StandardFonts,rgb,type PDFPage,type PDFImage} from 'pdf-lib';
 import {defaultChallanFormat,type ChallanFormat} from './challan-format';
@@ -8,9 +9,8 @@ const date=(v:string)=>v?.slice(0,10).split('-').reverse().join('/')||'';
 export async function challanPdf(rows:Row[],company:Row,settings:ChallanFormat=defaultChallanFormat()){
  const doc=await PDFDocument.create(),font=await doc.embedFont(StandardFonts.Helvetica),bold=await doc.embedFont(StandardFonts.HelveticaBold);
  if(!rows.length)throw new Error('No challan items found.');
- const first=rows[0],title=first.type==='RETURN'?settings.inward_title:settings.outward_title,bodySize=settings.font_size,lineHeight=bodySize+3,companyName=settings.heading||company.name||'JYOTI ENGINEERING';
- let logo:PDFImage|undefined;
- try{logo=company.logo?.startsWith('data:image/jpeg;')?await doc.embedJpg(Buffer.from(company.logo.split(',')[1],'base64')):await doc.embedPng(company.logo?.startsWith('data:image/png;')?Buffer.from(company.logo.split(',')[1],'base64'):await readFile('public/branding/jyoti-logo.png'));}catch{}
+ const first=rows[0],title=first.type==='RETURN'?settings.inward_title:settings.outward_title,bodySize=settings.font_size,lineHeight=bodySize+3,companyName=company.name||'Company';
+ const drawLetterhead=await companyLetterhead(doc,company,font,bold);
  let page:PDFPage,y=0;const x=24,w=547,right=571;
  function wrap(v:unknown,width:number,size=bodySize,strong=false){
   const out:string[]=[],f=strong?bold:font;
@@ -30,12 +30,7 @@ export async function challanPdf(rows:Row[],company:Row,settings:ChallanFormat=d
  function box(xx:number,top:number,ww:number,h:number){page.drawRectangle({x:xx,y:top-h,width:ww,height:h,borderColor:rgb(0,0,0),borderWidth:.65});}
  function newPage(){
   page=doc.addPage([595.28,841.89]);
-  let nameSize=24;const name=clean(companyName);while(bold.widthOfTextAtSize(name,nameSize)>447&&nameSize>12)nameSize--;
-  if(logo&&settings.show_logo){const size=logo.scaleToFit(78,85);page.drawImage(logo,{x,y:815-size.height,width:size.width,height:size.height});}
-  text(name,110,816,461,nameSize,true,true);
-  const details=[company.business_description,[company.udyam_no?'MSME: '+company.udyam_no:'',company.gst_no?'GSTIN: '+company.gst_no:''].filter(Boolean).join('    '),company.unit1,company.unit2,[company.mobile?'Mobile: '+company.mobile:'',company.email?'E-mail: '+company.email:''].filter(Boolean).join('    '),company.website?'Web: '+company.website:''].filter(Boolean).join('\n');
-  text(details,110,784,461,8,false,true);
-  y=Math.min(716,784-wrap(details,461,8).length*11-10);
+  y=drawLetterhead(page,x,815,w)-10;
   const titleHeight=Math.max(23,wrap(title,w-12,12,true).length*15+8);box(x,y,w,titleHeight);text(title,x+6,y-4,w-12,12,true,true);y-=titleHeight;
   const to='To,\n'+first.customer+'\n'+(first.address||''),meta='Challan Date: '+date(first.date)+'\nChallan No.: '+(first.reference||'Legacy entry')+'\nVehicle No.: '+(first.vehicle_no||'-');
   const h=Math.max(66,wrap(to,263).length*lineHeight+12,wrap(meta,264).length*lineHeight+12);

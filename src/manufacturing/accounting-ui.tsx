@@ -1,4 +1,5 @@
 'use client';
+import {companyFetch} from '@/shared/company-client';
 import {useEffect,useState,type ReactNode} from 'react';
 import Decimal from 'decimal.js';
 import './manufacturing.css';
@@ -10,7 +11,7 @@ const groups=['Bank Accounts','Cash-in-Hand','Sundry Debtors','Sundry Creditors'
 const fmt=(v:unknown)=>Number(v||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const fields=(form:HTMLFormElement)=>Object.fromEntries(new FormData(form));
 const emptyLine=()=>({ledger_id:'',debit:'',credit:''});
-async function api(path:string,data?:unknown){const r=await fetch('/api/manufacturing/accounting/'+path,data===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});if(r.status===401){window.location.assign('/login');throw new Error('Please sign in again.');}const body=await r.json();if(!r.ok)throw new Error(body.error||'Unable to complete request.');return body;}
+async function api(path:string,data?:unknown){const r=await companyFetch('/api/manufacturing/accounting/'+path,data===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});if(r.status===401){window.location.assign('/login');throw new Error('Please sign in again.');}const body=await r.json();if(!r.ok)throw new Error(body.error||'Unable to complete request.');return body;}
 function Field({label,children}:{label:string;children:ReactNode}){return <label className="m-field"><span>{label}</span>{children}</label>;}
 function PartyFields({value={}}:{value?:Row}){return <div className="m-form-grid">{[['mailing_name','Mailing / buyer name'],['address','Billing address'],['state','State'],['country','Country'],['gstin','GSTIN / UIN'],['place_of_supply','Place of supply']].map(([key,label])=><Field key={key} label={label}><input name={'party_'+key} defaultValue={value[key]||(key==='country'?'India':'')} maxLength={key==='gstin'?15:2000}/></Field>)}<Field label="GST registration type"><select name="party_gst_registration" defaultValue={value.gst_registration||'Unknown'}>{['Unknown','Regular','Composition','Unregistered/Consumer'].map(v=><option key={v}>{v}</option>)}</select></Field></div>;}
 function partyData(raw:Row){return Object.fromEntries(Object.entries(raw).filter(([k])=>k.startsWith('party_')).map(([k,v])=>[k.slice(6),v]));}

@@ -3,8 +3,10 @@ import {AccessError,demand,type User} from '@/shared/access';
 import {defaultFormat,validateFormat,type LedgerModule} from './ledger-formats';
 import {challanFormatSchema,defaultChallanFormat} from './challan-format';
 export async function loadFormats(){
- const rows=(await pool.query('SELECT module,settings FROM rental_export_formats')).rows;
- return {material:rows.find(r=>r.module==='material')?.settings||defaultFormat('material'),party:rows.find(r=>r.module==='party')?.settings||defaultFormat('party'),challan:rows.find(r=>r.module==='challan')?.settings||defaultChallanFormat()};
+ const [formats,company]=await Promise.all([pool.query('SELECT module,settings FROM rental_export_formats'),pool.query('SELECT name,use_default_branding FROM company WHERE id=1')]);
+ const rows=formats.rows;
+ const defaults=(module:LedgerModule)=>({...defaultFormat(module),...(company.rows[0]?.use_default_branding===false?{heading:company.rows[0].name}:{})});
+ return {material:rows.find(r=>r.module==='material')?.settings||defaults('material'),party:rows.find(r=>r.module==='party')?.settings||defaults('party'),challan:rows.find(r=>r.module==='challan')?.settings||defaultChallanFormat()};
 }
 export async function saveFormat(user:User,input:any){
  demand(user,'settings','edit');

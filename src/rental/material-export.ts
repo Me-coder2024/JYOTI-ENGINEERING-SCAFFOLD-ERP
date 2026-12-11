@@ -21,7 +21,7 @@ export async function materialExport(params:URLSearchParams){
   }
   const total=groups.reduce((t,g)=>({issued:t.issued+g.issued,received:t.received+g.received,pending:t.pending+g.pending}),{issued:0,received:0,pending:0});
   rows.push({values:{'Item Name':'Closing Balance','Issu Qty':total.issued,'Rcpt Qty':total.received,'Pend.Qty':total.pending},strong:true});
-  return {party:c.name+(d.site===undefined?' — All sites':' — '+(d.site||'Legacy / Unassigned')),address:[c.address,c.mobile].filter(Boolean).join(' | '),start:d.start.split('-').reverse().join('-'),end:d.end.split('-').reverse().join('-'),rows};
+  return {company:(await db.query('SELECT * FROM company WHERE id=1')).rows[0]||{},party:c.name+(d.site===undefined?' — All sites':' — '+(d.site||'Legacy / Unassigned')),address:[c.address,c.mobile].filter(Boolean).join(' | '),start:d.start.split('-').reverse().join('-'),end:d.end.split('-').reverse().join('-'),rows};
  },true);
  return renderLedger(report,(await loadFormats()).material,d.format);
 }

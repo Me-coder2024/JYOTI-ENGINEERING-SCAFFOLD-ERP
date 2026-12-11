@@ -1,3 +1,4 @@
+import {deleteFinalInvoice} from './delete-final-invoice';
 import {z} from 'zod';
 import {transaction} from '@/lib/db';
 import {AccessError,demand,type Module,type User} from '@/shared/access';
@@ -12,7 +13,7 @@ export async function deleteRecord(user:User,input:unknown){
   await db.query('SELECT pg_advisory_xact_lock(914712)');
   const old=(await db.query(`SELECT * FROM ${table} WHERE id=$1 FOR UPDATE`,[d.id])).rows[0];
   if(!old)return {deleted:true,repeated:true};
-  if(d.kind==='invoice'&&old.status!=='DRAFT')throw new AccessError('Final invoices cannot be deleted. Cancel their accounting voucher with a recorded reversal.',409);
+  if(d.kind==='invoice'&&old.status!=='DRAFT')return deleteFinalInvoice(db,user,old,d.reason);
   if(d.kind==='ledger'&&old.customer_id)throw new AccessError('Delete the unused customer profile instead of its linked account.',409);
   if(d.kind==='ledger'||d.kind==='customer'){
    const ledgers=d.kind==='ledger'?[{id:d.id}]:(await db.query('SELECT id FROM rental_acc_ledgers WHERE customer_id=$1',[d.id])).rows;
@@ -29,6 +30,6 @@ export async function deleteRecord(user:User,input:unknown){
   await db.query('INSERT INTO erp_audit(user_id,action,entity_id,details) VALUES($1,$2,$3,$4)',[user.id,'RENTAL_'+d.kind.toUpperCase()+'_DELETED',d.id,JSON.stringify({reason:d.reason,record:old})]);
   try{await db.query(`DELETE FROM ${table} WHERE id=$1`,[d.id]);}
   catch(e){if((e as {code?:string}).code==='23503')throw new AccessError('This record is used by existing transactions and cannot be deleted. Preserve the history.',409);throw e;}
-  return {deleted:true};
+  return {deleted:true,repeated:false};
  });
 }

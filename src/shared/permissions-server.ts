@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {randomUUID} from 'node:crypto';
-import {transaction} from '@/lib/db';
+import {globalTransaction as transaction} from '@/lib/db';
 import {moduleActions,canManageUsers,AccessError,type User} from './access';
 const actions=z.object({view:z.boolean().optional(),create:z.boolean().optional(),edit:z.boolean().optional(),delete:z.boolean().optional()}).strict();
 export const permissionSchema=z.object(Object.fromEntries(Object.keys(moduleActions).map(k=>[k,actions.optional()]))).strict();

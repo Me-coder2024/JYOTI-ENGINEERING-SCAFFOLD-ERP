@@ -1,5 +1,5 @@
 export type Role='OWNER'|'RENTAL_STAFF'|'MANUFACTURING_STAFF';
-export const moduleActions={challans:['view','create','edit','delete'],invoices:['view','create','edit','delete'],quotations:['view','create','edit','delete'],customers:['view','create','edit','delete'],sites:['view','create','edit','delete'],inventory:['view','create','edit','delete'],material_ledger:['view'],reports:['view'],settings:['view','edit'],accounts:['view','create','edit','delete']} as const;
+export const moduleActions={challan_rates:['edit'],challans:['view','create','edit','delete'],invoices:['view','create','edit','delete'],quotations:['view','create','edit','delete'],customers:['view','create','edit','delete'],sites:['view','create','edit','delete'],inventory:['view','create','edit','delete'],material_ledger:['view'],reports:['view'],settings:['view','edit'],accounts:['view','create','edit','delete']} as const;
 export type Module=keyof typeof moduleActions;
 export type Action='view'|'create'|'edit'|'delete';
 export type Permissions=Partial<Record<Module,Partial<Record<Action,boolean>>>>;

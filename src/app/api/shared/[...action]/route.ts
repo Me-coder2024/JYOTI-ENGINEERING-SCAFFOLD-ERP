@@ -5,7 +5,7 @@ import { login, logout, saveUser } from '@/shared/auth-server';
 import { requireApi, sameOrigin, errorResponse } from '@/shared/guards';
 import { createSession } from '@/lib/auth';
 import { homeFor } from '@/shared/access';
-import { pool } from '@/lib/db';
+import { globalPool as pool } from '@/lib/db';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 export async function POST(req:NextRequest,{params}:{params:Promise<{action:string[]}>}) {

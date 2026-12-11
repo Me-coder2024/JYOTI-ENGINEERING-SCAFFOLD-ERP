@@ -1,4 +1,5 @@
 'use client';
+import {companyFetch,getClientCompany} from '@/shared/company-client';
 import MaterialSearch from './material-search';
 import {customerLabel} from '@/rental/customer-identity';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -13,7 +14,7 @@ function Field({label,hint,children}:{label:string;hint?:string;children:ReactNo
  return <label className="field"><span>{label}</span>{children}{hint&&<small>{hint}</small>}</label>;
 }
 async function previewMovement(payload:unknown,signal:AbortSignal) {
- const response=await fetch('/api/movements/preview',{method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+ const response=await companyFetch('/api/movements/preview',{method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
  const result=await response.json();
  if(!response.ok) throw new Error(result.error||'Unable to check this entry.');
  return result;
@@ -21,7 +22,7 @@ async function previewMovement(payload:unknown,signal:AbortSignal) {
 
 /* ── Draft persistence helpers ── */
 export const DRAFT_KEY_PREFIX='je_movement_draft_';
-export function draftKey(type:string){return DRAFT_KEY_PREFIX+type;}
+export function draftKey(type:string){const company=getClientCompany();return DRAFT_KEY_PREFIX+(company==='00000000-0000-4000-8000-000000000001'?'':company+':')+type;}
 export interface DraftState{customer:string;date:string;lines:EntryLine[];note:string;reference:string;vehicle?:string;site?:string;contact_phone?:string;delivery_site?:string;savedAt:number;}
 
 export function hasDraftContent(state?:{customer?:string;reference?:string;note?:string;vehicle?:string;lines?:EntryLine[]}):boolean {
@@ -67,11 +68,11 @@ export function clearMovementDraft(type:string){
  }catch{}
 }
 
-type MovementProps={data:RecordData;initial:RecordData;busy:boolean;onSave:(value:RecordData)=>Promise<boolean>;renderCreate?:(kind:string,done:(id:string)=>void)=>ReactNode};
+type MovementProps={canEnterRates?:boolean;data:RecordData;initial:RecordData;busy:boolean;onSave:(value:RecordData)=>Promise<boolean>;renderCreate?:(kind:string,done:(id:string)=>void,name?:string)=>ReactNode};
 export function listMovementDrafts(type:string){
  const drafts:{slot:string;draft:DraftState}[]=[];
  if(typeof window==='undefined')return drafts;
- try{for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(key&&(key===draftKey(type)||key.startsWith(draftKey(type)+':'))){const slot=key.slice(DRAFT_KEY_PREFIX.length),draft=loadDraft(slot);if(draft)drafts.push({slot,draft});}}}catch{}
+ try{for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(key&&(key===draftKey(type)||key.startsWith(draftKey(type)+':'))){const slot=key.slice(draftKey('').length),draft=loadDraft(slot);if(draft)drafts.push({slot,draft});}}}catch{}
  return drafts.sort((a,b)=>b.draft.savedAt-a.draft.savedAt);
 }
 export default function MovementForm(props:MovementProps){
@@ -81,7 +82,7 @@ export default function MovementForm(props:MovementProps){
  const refresh=()=>setDrafts(listMovementDrafts(props.initial.type));
  return <><section className="form-section" aria-label="Challan drafts"><div className="row-actions" style={{display:'flex',flexWrap:'wrap',gap:12}}><button type="button" className="secondary" disabled={props.busy} onClick={()=>{refresh();setSlot(props.initial.type+':'+crypto.randomUUID());setShowDrafts(false);}}>Start new challan</button><button type="button" className="secondary" disabled={props.busy} onClick={()=>{refresh();setShowDrafts(v=>!v);}}>Saved challan drafts</button></div><p>Starting a new challan keeps your unfinished drafts on this browser. Saving one challan removes only its own draft.</p>{showDrafts&&<div>{drafts.length?drafts.map(({slot:id,draft})=><div key={id} className="row-actions" style={{display:'flex',gap:12,alignItems:'center',marginTop:12}}><span style={{flex:1}}>{draft.reference||'Unnumbered challan'} · {props.data.customers.find((c:RecordData)=>c.id===draft.customer)?.name||'Customer not selected'} · {draft.site||'Legacy / Unassigned'}<small> {new Date(draft.savedAt).toLocaleString()}</small></span><button type="button" className="secondary" disabled={props.busy} onClick={()=>{setSlot(id);setShowDrafts(false);}}>Continue draft</button></div>):<p>No saved drafts.</p>}</div>}</section><MovementEditor key={slot} {...props} draftSlot={slot}/></>;
 }
-function MovementEditor({data,initial,busy,onSave,renderCreate,draftSlot}:{data:RecordData;initial:RecordData;busy:boolean;onSave:(value:RecordData)=>Promise<boolean>;renderCreate?:(kind:string,done:(id:string)=>void)=>ReactNode;draftSlot:string}) {
+function MovementEditor({data,initial,busy,onSave,renderCreate,draftSlot,canEnterRates=true}:{canEnterRates?:boolean;data:RecordData;initial:RecordData;busy:boolean;onSave:(value:RecordData)=>Promise<boolean>;renderCreate?:(kind:string,done:(id:string)=>void,name?:string)=>ReactNode;draftSlot:string}) {
  const isReturn=initial.type==='RETURN';
 
  // ── Restore draft on mount ──
@@ -100,6 +101,7 @@ function MovementEditor({data,initial,busy,onSave,renderCreate,draftSlot}:{data:
  const [vehicle,setVehicle]=useState(restored?.vehicle||'');
  const [contact_phone,setPhone]=useState(restored?.contact_phone||''),[delivery_site,setDeliverySite]=useState(restored?.delivery_site||'');
  const [creating,setCreating]=useState('');
+ const [newItemName,setNewItemName]=useState('');
  const createItemRow=useRef<number|null>(null);
  const [preview,setPreview]=useState<RecordData|null>(null);
  const [error,setError]=useState('');
@@ -129,17 +131,19 @@ function MovementEditor({data,initial,busy,onSave,renderCreate,draftSlot}:{data:
  // Auto-dismiss the draft-restored notice after 8 seconds
  useEffect(()=>{if(showDraftNotice){const t=setTimeout(()=>setShowDraftNotice(false),8000);return()=>clearTimeout(t);}},[showDraftNotice]);
 
- function standardRate(itemId:string,onDate=date):string {
+ function standardRate(itemId:string,onDate=date,forCustomer=customer):string {
+  const saved=(data.customer_rates||[]).filter((r:RecordData)=>r.customer_id===forCustomer&&r.item_id===itemId&&r.date<=onDate).at(-1)?.rental_rate;
+  if(saved!=null)return String(Number(saved));
   const rate=data.rates.filter((r:RecordData)=>r.item_id===itemId&&r.effective_from<=onDate).at(-1)?.rate;
   return rate==null?'':String(Number(rate));
  }
  useEffect(()=>{setLines(current=>current.map(l=>l.item_id&&l.rental_rate===''&&!l.custom_rate?{...l,rental_rate:standardRate(l.item_id)}:l));},[data.rates]);
  const payload={site_name:site==='__legacy__'?'':site,legacy_site:site==='__legacy__',customer_id:customer,date,type:initial.type,note,reference,vehicle_no:vehicle,contact_phone,delivery_site,lines:lines.map(l=>({
   stock_type:l.stock_type||'Rent',item_id:l.item_id,quantity:l.quantity,damaged_quantity:l.damaged_quantity,
-  ...(!isReturn&&l.rental_rate!==''?{rental_rate:Number(l.rental_rate)}:{})
+  ...(!isReturn&&canEnterRates&&l.custom_rate&&l.rental_rate!==''?{rental_rate:Number(l.rental_rate)}:{})
  }))};
  const payloadKey=JSON.stringify({customer_id:customer,site_name:payload.site_name,legacy_site:payload.legacy_site,date,type:initial.type,lines:payload.lines});
- const valid=Boolean(customer&&(!sites.length||sites.includes(site)||(legacyStock&&site==='__legacy__'))&&date&&lines.every(l=>l.item_id&&l.quantity>0&&(isReturn||l.rental_rate!=='')));
+ const valid=Boolean(customer&&(!sites.length||sites.includes(site)||(legacyStock&&site==='__legacy__'))&&date&&lines.every(l=>l.item_id&&l.quantity>0));
  useEffect(()=>{
   setPreview(null);setError('');setLoading(false);
   if(!valid) return;
@@ -189,28 +193,29 @@ function MovementEditor({data,initial,busy,onSave,renderCreate,draftSlot}:{data:
    }
   }
  }
- return <>{creating&&renderCreate&&<section className="form-section"><h3>Create {creating}</h3><button type="button" className="secondary" onClick={()=>setCreating('')}>Back to challan</button>{renderCreate(creating,id=>{if(creating==='customer'){setCustomer(id);setSite('');}else setLines(current=>{const blank=createItemRow.current??current.findIndex(l=>!l.item_id);return blank>=0?current.map((l,i)=>i===blank?{...l,item_id:id,rental_rate:standardRate(id)}:l):[...current,{...emptyLine(),item_id:id,rental_rate:standardRate(id)}];});setCreating('');})}</section>}<form style={{display:creating?'none':undefined}} onSubmit={e=>{e.preventDefault();handleSave();}}>
+ return <>{creating&&renderCreate&&<section className="form-section"><h3>Create {creating}</h3><button type="button" className="secondary" onClick={()=>setCreating('')}>Back to challan</button>{renderCreate(creating,id=>{if(creating==='customer'){setCustomer(id);setSite('');}else setLines(current=>{const blank=createItemRow.current??current.findIndex(l=>!l.item_id);return blank>=0?current.map((l,i)=>i===blank?{...l,item_id:id,rental_rate:standardRate(id)}:l):[...current,{...emptyLine(),item_id:id,rental_rate:standardRate(id)}];});setCreating('');},newItemName)}</section>}<form style={{display:creating?'none':undefined}} onSubmit={e=>{e.preventDefault();handleSave();}}>
   {showDraftNotice&&<div className="alert success" role="status" style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:'0.75rem'}}><span>📝 Restored your unsaved {isReturn?'inward challan':'outward challan'} draft.</span><button type="button" className="text-button" onClick={discardDraft} style={{whiteSpace:'nowrap'}}>Discard draft</button></div>}
-  <Field label="Challan number"><input maxLength={80} value={reference} onChange={e=>setReference(e.target.value)} placeholder="Leave blank to generate a challan number"/></Field><Field label="Vehicle number (optional)"><input maxLength={40} value={vehicle} onChange={e=>setVehicle(e.target.value)}/></Field>
-  <Field label="Contact phone number"><input type="tel" maxLength={40} value={contact_phone} onChange={e=>setPhone(e.target.value)}/></Field><Field label="Delivery Site"><textarea maxLength={2000} value={delivery_site} onChange={e=>setDeliverySite(e.target.value)}/></Field><div className="form-grid">
-   <Field label="Customer"><select required value={customer} onChange={e=>{setCustomer(e.target.value);setSite('');}}><option value="">Select customer</option>{data.customers.map((c:RecordData)=><option key={c.id} value={c.id}>{customerLabel(c)}</option>)}</select></Field>
+  <div className="form-grid">
+   <Field label="Customer"><select required value={customer} onChange={e=>{setCustomer(e.target.value);setSite('');setLines(current=>current.map(l=>({...l,custom_rate:false,rental_rate:standardRate(l.item_id,date,e.target.value)})));}}><option value="">Select customer</option>{data.customers.map((c:RecordData)=><option key={c.id} value={c.id}>{customerLabel(c)}</option>)}</select></Field>
    {sites.length>0&&<Field label={isReturn?'From site':'To site'}><select required value={site} onChange={e=>setSite(e.target.value)}><option value="">Select site</option>{sites.map(s=><option key={s} value={s}>{s}</option>)}{legacyStock&&<option value="__legacy__">Existing stock — site not recorded</option>}</select></Field>}
    <Field label={isReturn?'Inward challan date':'Outward challan date'}><input type="date" required max={data.today} value={date} onChange={e=>changeDate(e.target.value)}/></Field>
   </div>
-  {!isReturn&&renderCreate&&<div className="form-footer"><button type="button" className="secondary" onClick={()=>setCreating('customer')}>+ New customer</button><button type="button" className="secondary" onClick={()=>{createItemRow.current=null;setCreating('item');}}>+ New item</button></div>}
+  <Field label="Challan number"><input maxLength={80} value={reference} onChange={e=>setReference(e.target.value)} placeholder="Leave blank to generate a challan number"/></Field><Field label="Vehicle number (optional)"><input maxLength={40} value={vehicle} onChange={e=>setVehicle(e.target.value)}/></Field>
+  <Field label="Contact phone number"><input type="tel" maxLength={40} value={contact_phone} onChange={e=>setPhone(e.target.value)}/></Field><Field label="Delivery Site"><textarea maxLength={2000} value={delivery_site} onChange={e=>setDeliverySite(e.target.value)}/></Field>
+  {!isReturn&&renderCreate&&<div className="form-footer"><button type="button" className="secondary" onClick={()=>setCreating('customer')}>+ New customer</button><button type="button" className="secondary" onClick={()=>{createItemRow.current=null;setNewItemName('');setCreating('item');}}>+ New item</button></div>}
   <div className="form-section">
    <h3>{isReturn?'Material coming back':'Material leaving the yard'}</h3>
-   <p>{isReturn?'Returned quantity includes damaged pieces. Rental charges use each original dispatch\'s saved rate.':'The standard rate for the delivery date fills automatically. Change it for this customer\'s dispatch; other customers and existing dispatches keep their own rates.'}</p>
+   <p>{isReturn?'Returned quantity includes damaged pieces. Rental charges use each original dispatch\'s saved rate.':'The last saved rate for this customer and item fills automatically, followed by the standard rate. If neither is available, save with Rate pending and fill it before invoicing.'}</p>
    {lines.map((line,index)=>{
     const standard=standardRate(line.item_id);
     return <div className="dispatch-line-card" key={index}>
      <div className="movement-line">
-      <MaterialSearch items={data.items.filter((item:RecordData)=>isReturn||item.active)} value={line.item_id} onChange={id=>changeLine(index,{item_id:id,rental_rate:standardRate(id),custom_rate:false})} onCreate={renderCreate?()=>{createItemRow.current=index;setCreating('item');}:undefined}/>
+      <MaterialSearch items={data.items.filter((item:RecordData)=>isReturn||item.active)} value={line.item_id} onChange={id=>changeLine(index,{item_id:id,rental_rate:standardRate(id),custom_rate:false})} onCreate={renderCreate?name=>{createItemRow.current=index;setNewItemName(name);setCreating('item');}:undefined}/>
       <Field label="Stock type"><select value={line.stock_type||'Rent'} onChange={e=>changeLine(index,{stock_type:e.target.value})}><option>Rent</option><option>New Rent</option></select></Field><Field label={isReturn?'Total returned':'Quantity'}><input type="number" required min="1" step="1" value={line.quantity} onChange={e=>changeLine(index,{quantity:Number(e.target.value)})}/></Field>
-      {isReturn?<Field label="Of which damaged"><input type="number" required min="0" max={line.quantity} step="1" value={line.damaged_quantity} onChange={e=>changeLine(index,{damaged_quantity:Number(e.target.value)})}/></Field>:<Field label="Agreed rent / pc / day (₹)"><input type="number" required min="0" max="99999999" step="0.0001" placeholder="Enter a rental rate" value={line.rental_rate} onChange={e=>changeLine(index,{rental_rate:e.target.value,custom_rate:true})}/></Field>}
+      {isReturn?<Field label="Of which damaged"><input type="number" required min="0" max={line.quantity} step="1" value={line.damaged_quantity} onChange={e=>changeLine(index,{damaged_quantity:Number(e.target.value)})}/></Field>:<Field label="Agreed rent / pc / day (₹)"><input type="number" readOnly={!canEnterRates} min="0" max="99999999" step="0.0001" placeholder="Rate pending" value={line.rental_rate} onChange={e=>changeLine(index,{rental_rate:e.target.value,custom_rate:true})}/></Field>}
       {lines.length>1&&<button type="button" className="icon-button" aria-label="Remove item" onClick={()=>setLines(current=>current.filter((_,i)=>i!==index))}><X size={17}/></button>}
      </div>
-     {!isReturn&&line.item_id&&<div className="dispatch-rate-note"><span>{standard===''?'No standard rate on this date. Enter an agreed rate.':`Standard: ${currency(standard)} / piece / day`}{line.custom_rate&&line.rental_rate!==''?' · Customer rate for this dispatch':''}</span>{line.custom_rate&&standard!==''&&<button type="button" className="text-button" onClick={()=>changeLine(index,{rental_rate:standard,custom_rate:false})}>Use standard rate</button>}</div>}
+     {!isReturn&&line.item_id&&<div className="dispatch-rate-note"><span>{standard===''?'Rate pending — enter a rate before invoicing.':`Saved customer / standard rate: ${currency(standard)} / piece / day`}{line.custom_rate&&line.rental_rate!==''?' · Customer rate for this dispatch':''}</span>{canEnterRates&&line.custom_rate&&standard!==''&&<button type="button" className="text-button" onClick={()=>changeLine(index,{rental_rate:standard,custom_rate:false})}>Use saved rate</button>}</div>}
     </div>;
    })}
    <button type="button" className="text-button" onClick={()=>setLines(current=>[...current,emptyLine()])}><Plus size={16}/>Add another item</button>
@@ -220,7 +225,7 @@ function MovementEditor({data,initial,busy,onSave,renderCreate,draftSlot}:{data:
   {preview?.payloadKey===payloadKey&&preview?.previews.map((p:RecordData,index:number)=><div className="balance-preview" key={index}>
    <strong>{p.name}</strong>
    <div>{p.before} at site <ArrowRight size={16}/><b>{p.after} after {isReturn?'inward challan':'outward challan'}</b></div>
-   {p.rental_rate!=null&&<small>Agreed rental rate: {currency(p.rental_rate)} per piece per day.</small>}
+   {p.rate_pending&&<small>Rate pending — fill this rate in Edit Challan before invoicing.</small>}{p.rental_rate!=null&&<small>Agreed rental rate: {currency(p.rental_rate)} per piece per day.</small>}
    {p.lock_until&&<small>This batch is locked until {displayDate(p.lock_until)}.</small>}
    {p.deferred.map((a:RecordData)=><small className="amber-text" key={a.lot_id}>{a.quantity} returned units stop billing from {displayDate(a.billing_date)} (return day included) at their original dispatch rate.</small>)}
    {Number(p.damage_total)>0&&<small className="amber-text">Damage charge to invoice: {currency(p.damage_total)}</small>}

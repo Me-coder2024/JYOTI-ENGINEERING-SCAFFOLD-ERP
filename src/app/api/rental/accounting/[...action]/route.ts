@@ -1,3 +1,4 @@
+import {withCompanyRoute} from '@/shared/company-route';
 import {correctChallan} from '@/rental/challan-corrections';
 import {authorizeRequest} from '@/shared/request-access';
 import {movementExport} from '@/rental/movement-export';
@@ -16,7 +17,7 @@ import {deleteRecord} from '@/rental/delete-record';
 import {reconcileInvoices} from '@/rental/invoice-posting';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
-export async function GET(req:NextRequest,{params}:{params:Promise<{action:string[]}>}){
+async function handleGET(req:NextRequest,{params}:{params:Promise<{action:string[]}>}){
  try{
   const user=await requireApi(req,'rental');
   authorizeRequest(user,req.nextUrl.pathname,'GET');
@@ -33,7 +34,7 @@ export async function GET(req:NextRequest,{params}:{params:Promise<{action:strin
   }
   if(path[0]==='movement-history'){
    await requireApi(req,'owner');
-   return Response.json((await pool.query('SELECT r.*,u.name AS actor FROM rental_movement_revisions r JOIN erp_users u ON u.id=r.user_id ORDER BY r.id DESC LIMIT 500')).rows,{headers:{'Cache-Control':'private, no-store'}});
+   return Response.json((await pool.query('SELECT r.*,u.name AS actor FROM rental_movement_revisions r JOIN public.erp_users u ON u.id=r.user_id ORDER BY r.id DESC LIMIT 500')).rows,{headers:{'Cache-Control':'private, no-store'}});
   }
   if(path.length===3&&path[0]==='vouchers'&&path[2]==='pdf'){
    const id=z.string().uuid().parse(path[1]);const voucher=(await pool.query('SELECT * FROM rental_acc_vouchers WHERE id=$1',[id])).rows[0];
@@ -45,7 +46,7 @@ export async function GET(req:NextRequest,{params}:{params:Promise<{action:strin
   return Response.json({error:'Not found.'},{status:404});
  }catch(e){return errorResponse(e);}
 }
-export async function POST(req:NextRequest,{params}:{params:Promise<{action:string[]}>}){
+async function handlePOST(req:NextRequest,{params}:{params:Promise<{action:string[]}>}){
  try{
   sameOrigin(req);
   const user=await requireApi(req,'rental');
@@ -67,3 +68,7 @@ export async function POST(req:NextRequest,{params}:{params:Promise<{action:stri
   return Response.json(result);
  }catch(e){return errorResponse(e);}
 }
+
+export const GET=withCompanyRoute(handleGET);
+
+export const POST=withCompanyRoute(handlePOST);

@@ -1,4 +1,5 @@
 'use client';
+import {companyUrl} from '@/shared/company-client';
 import {useEffect,useRef,useState} from 'react';
 import {ArrowUpRight,ArrowDownLeft,Building2,ChevronRight,FileText,PackageCheck,Truck,Users,Wallet,Boxes,Settings} from 'lucide-react';
 type Row=Record<string,any>;
@@ -51,7 +52,7 @@ export default function RentalGateway({data,onNavigate,onCreate}:{data:Row;onNav
   <div className="gateway-note"><span className="gateway-note-dot"/><div><strong>One connected workspace</strong><p>Dispatches, returns, billing and accounts, together.</p></div></div>
  </section>
  <section className="gateway-menu" ref={menuRef} aria-label="Gateway of Jyoti"><div className="gateway-menu-title"><span>Gateway of Jyoti</span><small>Up / Down: select · Enter: open</small></div>
- <div className="gateway-menu-body">{menus.map(group=><div className="gateway-menu-group" key={group.label}><h3>{group.label}</h3>{group.items.map(item=>{const Icon=item.icon;const content=<><Icon size={16}/><span>{item.label}<small>{item.detail}</small></span><ChevronRight size={14}/></>;return 'href' in item?<a href={item.href} className={'gateway-command '+(selected===item.label?'selected':'')} data-command={item.label} onFocus={()=>setSelected(item.label)} key={item.label}>{content}</a>:<button key={item.label} data-command={item.label} onFocus={()=>setSelected(item.label)} className={'gateway-command '+(selected===item.label?'selected':'')} onClick={item.run}>{content}</button>;})}</div>)}</div></section>
+ <div className="gateway-menu-body">{menus.map(group=><div className="gateway-menu-group" key={group.label}><h3>{group.label}</h3>{group.items.map(item=>{const Icon=item.icon;const content=<><Icon size={16}/><span>{item.label}<small>{item.detail}</small></span><ChevronRight size={14}/></>;return 'href' in item?<a href={companyUrl(item.href)} className={'gateway-command '+(selected===item.label?'selected':'')} data-command={item.label} onFocus={()=>setSelected(item.label)} key={item.label}>{content}</a>:<button key={item.label} data-command={item.label} onFocus={()=>setSelected(item.label)} className={'gateway-command '+(selected===item.label?'selected':'')} onClick={item.run}>{content}</button>;})}</div>)}</div></section>
  <aside className="gateway-desk"><div className="gateway-section-label">YOUR DESK</div><h2>A clearer view<br/>of every movement.</h2><p>Start with a dispatch, record a return, or review a customer account.</p>
  <div className="gateway-desk-card"><span className="gateway-desk-icon"><FileText size={22}/></span><strong>Ready to bill?</strong><p>Review daily rental and damage charges before finalizing.</p><button onClick={()=>onCreate('invoice')}>Prepare invoice <ArrowUpRight size={16}/></button></div>
  <a className="gateway-quotation" href="#" onClick={e=>{e.preventDefault();onNavigate('Quotations');}}><FileText size={18}/><span>Rental quotations<small>Prepare your next offer</small></span><ChevronRight size={15}/></a>

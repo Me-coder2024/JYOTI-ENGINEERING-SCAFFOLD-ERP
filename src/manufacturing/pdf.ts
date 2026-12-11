@@ -8,7 +8,7 @@ export async function manufacturingPdf(kind:string,record:Row){
  function wrapped(value:unknown,size=9,strong=false,width=510){for(const paragraph of clean(value).split('\n')){let current='';for(const word of paragraph.split(' ')){if(font.widthOfTextAtSize(current+' '+word,size)>width&&current){line(current,size,strong);current=word;}else current+=(current?' ':'')+word;}line(current,size,strong);}}
  const titles:Row={purchase:'PURCHASE ORDER',sales:'SALES ORDER',invoice:'SALES INVOICE',receipt:'GOODS RECEIPT',dispatch:'DISPATCH NOTE'};
  const snapshot=kind==='invoice'?record.snapshot:null;
- const company=snapshot?.company;
+ const company=snapshot?.company||record.company;
  if(company){
   if(company.logo){try{const bytes=Buffer.from(company.logo.split(',')[1],'base64'),image=company.logo.startsWith('data:image/png')?await pdf.embedPng(bytes):company.logo.startsWith('data:image/jpeg')?await pdf.embedJpg(bytes):null;if(image){const size=image.scaleToFit(100,40);page.drawImage(image,{x:40,y:y-30,width:size.width,height:size.height});y-=50;}}catch{}}
   wrapped(company.name,16,true);wrapped(company.unit1,8);wrapped(company.unit2,8);wrapped(`${company.mobile} | ${company.email}`,8);wrapped(`${company.website} | GSTIN: ${company.gst_no||'Not set'}`,8);
@@ -34,6 +34,6 @@ export async function manufacturingPdf(kind:string,record:Row){
  y-=15;
  if(priced){if(y<190){page=pdf.addPage([595.28,841.89]);y=790;}if(snapshot){line(`Subtotal: INR ${snapshot.subtotal}`,11,true,315);line(`GST (${snapshot.gst_percent}%): INR ${snapshot.gst_amount}`,10,false,315);line(`TOTAL: INR ${snapshot.grand_total}`,14,true,315);}else line(`ORDER TOTAL: INR ${record.total_amount}`,13,true,285);}
  y-=10;wrapped(snapshot?.notes||record.notes||'',9);
- if(company){y-=15;wrapped(`Bank: ${company.bank_name} | A/c: ${company.bank_account} | IFSC: ${company.bank_ifsc}`,9,true);wrapped('Goods supplied against the referenced sales order. '+(snapshot.notes||''),8);}
- pdf.getPages().forEach((p,i)=>p.drawText(`Jyoti Manufacturing | ${number} | Page ${i+1} of ${pdf.getPageCount()}`,{x:40,y:26,size:8,font}));return pdf.save();
+ if(company){y-=15;wrapped(`Bank: ${company.bank_name} | A/c: ${company.bank_account} | IFSC: ${company.bank_ifsc}`,9,true);wrapped('Goods supplied against the referenced sales order. '+(snapshot?.notes||''),8);}
+ pdf.getPages().forEach((p,i)=>p.drawText(`${clean(company?.name||'Manufacturing')} | ${number} | Page ${i+1} of ${pdf.getPageCount()}`,{x:40,y:26,size:8,font}));return pdf.save();
 }

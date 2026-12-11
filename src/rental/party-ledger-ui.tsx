@@ -1,4 +1,5 @@
 'use client';
+import {companyUrl} from '@/shared/company-client';
 import {partyStatement,balanceText} from './party-ledger';
 export default function PartyLedger({data,ledgerId,from,to,onOpen,onDelete}:{data:any;ledgerId:string;from:string;to:string;onOpen:(record:any)=>void;onDelete?:(record:any)=>void}){
  if(!ledgerId)return <p className="m-help">Select a party or account to see every posted entry and payment.</p>;
@@ -6,7 +7,7 @@ export default function PartyLedger({data,ledgerId,from,to,onOpen,onDelete}:{dat
  if(start>end)return <p className="alert error">From date must be on or before To date.</p>;
  const report=partyStatement(data.vouchers,ledgerId,start,end);
  const url='/api/rental/accounting/party-ledger?'+new URLSearchParams({ledger:ledgerId,start,end});
- return <><div className="m-row-actions"><a className="secondary" target="_blank" rel="noopener noreferrer" href={url+'&format=pdf'}>Print / PDF</a><a className="secondary" href={url+'&format=xlsx'}>Export Excel</a></div>
+ return <><div className="m-row-actions"><a className="secondary" target="_blank" rel="noopener noreferrer" href={companyUrl(url+'&format=pdf')}>Print / PDF</a><a className="secondary" href={companyUrl(url+'&format=xlsx')}>Export Excel</a></div>
  <p className="m-help">Finalizing an invoice automatically charges this account. Credits and receipts reduce its balance. Reversal entries remain visible for audit. Amounts are INR.</p>
  <section className="m-panel m-table"><table><thead><tr>{['Date','Vhty','Reference','Particulars','Debit','Credit','Balance',...(onDelete?['Owner action']:[])].map(c=><th key={c}>{c}</th>)}</tr></thead><tbody>
  <tr><th colSpan={6}>Opening Balance</th><td>{balanceText(report.opening)}</td></tr>

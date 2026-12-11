@@ -2,7 +2,7 @@ import Decimal from 'decimal.js';
 
 export type Day = string;
 export class MovementValidationError extends Error {}
-export type Movement = { id: string; item_id: string; site_name?:string; date: Day; type: 'DISPATCH' | 'RETURN'; quantity: number; lock_until?: Day | null; rental_rate?: string | null; created_at?: string; damaged_quantity?: number; damage_price?: string; note?: string };
+export type Movement = { id: string; item_id: string; site_name?:string; date: Day; type: 'DISPATCH' | 'RETURN'; quantity: number; lock_until?: Day | null; rental_rate?: string | null; rate_pending?:boolean; created_at?: string; damaged_quantity?: number; damage_price?: string; note?: string };
 export type Delta = { date: Day; qty: number };
 export type Rate = { effective_from: Day; rate: string };
 export type Segment = { start: Day; end: Day; quantity: number; days: number; formula: string; rate?: string; amount?: string };
@@ -93,17 +93,20 @@ export function totals(rental: string[], damage: string[], gst: string) {
  * their original catalog rate-history behavior. */
 export function rentalSegments(movements: Movement[], start: Day, end: Day, rates: Rate[], asOf=today()): Segment[] {
  const timeline=timelines(movements,asOf);
- const groups=new Map<string,{deltas:Delta[];rate:string|null}>();
+ const groups=new Map<string,{deltas:Delta[];rate:string|null;pending?:boolean}>();
  const lotGroup=new Map<string,string>();
  for(const m of movements.filter(m=>m.type==='DISPATCH')) {
   const rate=m.rental_rate==null?null:new Decimal(m.rental_rate).toFixed(4);
   if(rate!==null&&new Decimal(rate).isNegative()) throw new Error('Rental rate cannot be negative.');
-  const key=rate??'catalog-history';lotGroup.set(m.id,key);
-  if(!groups.has(key)) groups.set(key,{deltas:[],rate});
+  const key=m.rate_pending?'rate-pending':rate??'catalog-history';lotGroup.set(m.id,key);
+  if(!groups.has(key)) groups.set(key,{deltas:[],rate,pending:m.rate_pending});
   groups.get(key)!.deltas.push({date:m.date,qty:m.quantity});
  }
  for(const a of timeline.allocations) groups.get(lotGroup.get(a.lot_id)!)!.deltas.push({date:a.billing_date,qty:-a.quantity});
- return [...groups.values()].flatMap(g=>segments(g.deltas,start,end,g.rate===null?rates:[{effective_from:'0001-01-01',rate:g.rate}],asOf))
+ return [...groups.values()].flatMap(g=>{
+  if(g.pending){if(segments(g.deltas,start,end,[{effective_from:'0001-01-01',rate:'0'}],asOf).length)throw new Error('Rate pending: enter the agreed rate in Edit Challan before generating this invoice.');return [];}
+  return segments(g.deltas,start,end,g.rate===null?rates:[{effective_from:'0001-01-01',rate:g.rate}],asOf);
+ })
   .sort((a,b)=>a.start.localeCompare(b.start)||new Decimal(a.rate!).comparedTo(b.rate!));
 }
 

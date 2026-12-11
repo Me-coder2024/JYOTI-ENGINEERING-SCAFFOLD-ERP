@@ -1,7 +1,7 @@
 import {permissionSchema} from './permissions-server';
 import { createHash, randomBytes, randomUUID, scrypt as rawScrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
-import { pool, transaction } from '@/lib/db';
+import { globalPool as pool, globalTransaction as transaction } from '@/lib/db';
 import { z } from 'zod';
 import { AccessError, allowed, canManageUsers, type User } from './access';
 const scrypt=promisify(rawScrypt);

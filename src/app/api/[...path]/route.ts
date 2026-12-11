@@ -1,3 +1,4 @@
+import {withCompanyRoute} from '@/shared/company-route';
 import {roundDraft} from '@/rental/invoice-rounding';
 import {filterState,authorizeRequest} from '@/shared/request-access';
 import {withInvoiceCompany} from '@/rental/invoice-company';
@@ -16,7 +17,7 @@ function timedJson(value:unknown,operation:string,start:number){
  return NextResponse.json(value,{headers:{'Cache-Control':'private, no-store','Server-Timing':`application;dur=${duration}`}});
 }
 const attempts=new Map<string,{count:number,until:number}>();
-export async function GET(req:NextRequest,{params}:{params:Promise<{path:string[]}>}) {
+async function handleGET(req:NextRequest,{params}:{params:Promise<{path:string[]}>}) {
  try {
   const user=await requireApi(req,'rental');
   const path=(await params).path;
@@ -24,7 +25,7 @@ export async function GET(req:NextRequest,{params}:{params:Promise<{path:string[
   if(path[0]==='state'){const start=performance.now();return timedJson(filterState(user,await service.state()),'state',start);}
   if(path[0]==='invoices' && path[1]) {
    let invoice=(await pool.query('SELECT * FROM invoices WHERE id=$1',[path[1]])).rows[0];
-   if(!invoice) return NextResponse.json({error:'Invoice not found.'},{status:404});
+   if(!invoice || invoice.status==='DELETED') return NextResponse.json({error:'Invoice not found.'},{status:404});
    invoice=withInvoiceCompany(roundDraft(invoice),(await pool.query('SELECT * FROM company WHERE id=1')).rows[0]||{});
    invoice.payments=(await pool.query('SELECT * FROM ('+paymentRowsSql+') p WHERE invoice_id=$1 ORDER BY date,voucher_no',[invoice.id])).rows;
    Object.assign(invoice,paymentSummary(invoice.grand_total,invoice.payments));
@@ -44,7 +45,7 @@ export async function GET(req:NextRequest,{params}:{params:Promise<{path:string[
   return NextResponse.json({error:'Not found.'},{status:404});
  } catch(error) {return errorResponse(error);}
 }
-export async function POST(req:NextRequest,{params}:{params:Promise<{path:string[]}>}) {
+async function handlePOST(req:NextRequest,{params}:{params:Promise<{path:string[]}>}) {
  try {
   const origin=req.headers.get('origin');
   // Next can normalize nextUrl to localhost even when a request used 127.0.0.1.
@@ -72,7 +73,7 @@ export async function POST(req:NextRequest,{params}:{params:Promise<{path:string
   if(path[0]==='sites') result=await service.saveSite(user,data);
   else if(path[0]==='customers') result=await service.saveCustomer(data);
   else if(path[0]==='items') result=await service.saveItem(data);
-  else if(path[0]==='movements') result=await service.saveMovement(data,path[1]==='preview');
+  else if(path[0]==='movements') result=await service.saveMovement(data,path[1]==='preview',user);
   else if(path[0]==='invoices'&&path[2]==='finalize') result=await service.finalizeInvoice(path[1],await requireApi(req,'rental'));
   else if(path[0]==='invoices'&&path[1]&&path[1]!=='preview') result=await service.updateInvoice(path[1],data);
   else if(path[0]==='invoices') result=await service.createInvoice(data,path[1]==='preview');
@@ -89,3 +90,7 @@ export async function POST(req:NextRequest,{params}:{params:Promise<{path:string
 }
 
 function pathError(e:unknown){return (e as {constraint?:string}).constraint;}
+
+export const GET=withCompanyRoute(handleGET);
+
+export const POST=withCompanyRoute(handlePOST);

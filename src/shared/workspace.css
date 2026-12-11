@@ -218,3 +218,5 @@
  .erp-wrapper .a-app form.m-panel.a-pad { padding:16px; }
  .erp-wrapper .a-app form > .m-form-grid { gap:16px; }
 }
+
+.company-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:12px 24px;background:#edf5f8;border-bottom:1px solid #cbd5e1;color:#163c50}.company-toolbar select,.company-editor input:not([type=checkbox]){padding:8px;border:1px solid #94a3b8;border-radius:5px;max-width:100%;margin-left:8px}.company-toolbar button,.company-editor button{padding:8px 12px;border:1px solid #94a3b8;border-radius:5px;background:white;cursor:pointer}.company-toolbar [role=alert]{width:100%;color:#991b1b}.company-editor{margin:20px auto;padding:24px;max-width:760px;background:white;border:1px solid #cbd5e1;border-radius:8px}.company-editor fieldset{margin:16px 0;padding:16px}.company-editor fieldset label{display:block;margin:10px 0}.company-editor input[type=checkbox]{margin-right:8px}.company-editor p{margin:12px 0;color:#475569}.company-toolbar button:disabled,.company-editor button:disabled{opacity:.6;cursor:wait}

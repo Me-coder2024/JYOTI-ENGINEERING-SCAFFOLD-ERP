@@ -108,10 +108,11 @@ try{for(const f of (await readdir('db')).filter(f=>/^\d.*sql$/.test(f)).sort())a
  await Promise.all([s.finalizeInvoice(invoice.id,owner),s.finalizeInvoice(invoice.id,owner)]);
  assert.equal((await pool.query('SELECT count(*) n FROM rental_acc_vouchers WHERE source_invoice_id=$1',[invoice.id])).rows[0].n,'1');
  const draft:any=await s.createInvoice({customer_id:newParty.id,period_start:'2026-01-01',period_end:'2026-01-31',gst_percent:18,notes:''});
- await assert.rejects(deleteRecord({...owner,role:'RENTAL_STAFF'},{kind:'invoice',id:draft.id,reason:'Test deletion'}),/Only the owner/);
+ await assert.rejects(deleteRecord({...owner,role:'RENTAL_STAFF'},{kind:'invoice',id:draft.id,reason:'Test deletion'}),/Access denied/);
  await deleteRecord(owner,{kind:'invoice',id:draft.id,reason:'Duplicate draft'});
  assert.equal((await deleteRecord(owner,{kind:'invoice',id:draft.id,reason:'Duplicate draft'})).repeated,true);
- await assert.rejects(deleteRecord(owner,{kind:'invoice',id:invoice.id,reason:'Delete finalized invoice'}),/Final invoices/);
+ // Finalized deletion now has its own reversal/paid/closed-period integration coverage.
+ await assert.rejects(deleteRecord({...owner,role:'RENTAL_STAFF'},{kind:'invoice',id:invoice.id,reason:'Delete finalized invoice'}),/Access denied/);
  await assert.rejects(deleteRecord(owner,{kind:'customer',id:customer.id,reason:'Used customer'}),/posted transactions/);
  await assert.rejects(deleteRecord(owner,{kind:'ledger',id:bank.id,reason:'Used bank'}),/posted transactions/);
  const unused=await s.saveItem({name:'Unused deletion fixture',material_value:1,rate:1,effective_from:'2026-01-01'});
@@ -126,7 +127,7 @@ try{for(const f of (await readdir('db')).filter(f=>/^\d.*sql$/.test(f)).sort())a
  await pool.query('UPDATE rental_acc_accounting_settings SET closed_through=NULL WHERE id=1');
  await s.finalizeInvoice(taxed.id,owner);
  const taxCharge=(await pool.query('SELECT * FROM rental_acc_vouchers WHERE source_invoice_id=$1',[taxed.id])).rows[0];
- assert.equal(taxCharge.lines.length,3);assert.ok(Number(taxCharge.lines.find((l:any)=>l.group_name==='Duties & Taxes').credit)>0);
+ const taxLines=taxCharge.lines.filter((l:any)=>l.group_name==='Duties & Taxes');assert.equal(taxLines.length,1);assert.equal(taxLines.reduce((sum:number,l:any)=>sum+Number(l.credit),0),Number((await pool.query('SELECT gst_amount FROM invoices WHERE id=$1',[taxed.id])).rows[0].gst_amount));
  console.log('PASS: automatic balanced invoice posting, tax posting, atomic failure rollback, repeated finalization, owner-only audited draft/master deletion and used-record protection.');
  for(const [id,no,total] of [[invoiceA,'TEST/A',20000],[invoiceB,'TEST/B',10000]]){
  await pool.query("INSERT INTO invoices(id,invoice_no,customer_id,period_start,period_end,status,gst_percent,snapshot,rental_total,damage_total,subtotal,gst_amount,grand_total,finalized_at) VALUES($1,$2,$3,'2025-01-01','2025-01-01','FINAL',0,'{}', $4,0,$4,0,$4,now())",[id,no,customer.id,total]);
@@ -152,7 +153,7 @@ try{for(const f of (await readdir('db')).filter(f=>/^\d.*sql$/.test(f)).sort())a
  const {saveFormat,loadFormats}=await import('../src/rental/ledger-format-service');
  const {defaultChallanFormat}=await import('../src/rental/challan-format');
  const beforeChallanSettings=(await pool.query('SELECT id,snapshot,grand_total FROM invoices ORDER BY id')).rows;
- await assert.rejects(saveFormat({...owner,role:'RENTAL_STAFF'},{module:'challan',settings:defaultChallanFormat()}),/Only the owner/);
+ await assert.rejects(saveFormat({...owner,role:'RENTAL_STAFF'},{module:'challan',settings:defaultChallanFormat()}),/Access denied/);
  await assert.rejects(saveFormat(owner,{module:'challan',settings:{...defaultChallanFormat(),font_size:99}}));
  await saveFormat(owner,{module:'challan',settings:{...defaultChallanFormat(),heading:'Custom challan heading',layout:'compact',footer:'Received in good condition'}});
  assert.equal((await loadFormats()).challan.heading,'Custom challan heading');
@@ -165,20 +166,20 @@ try{for(const f of (await readdir('db')).filter(f=>/^\d.*sql$/.test(f)).sort())a
  assert.equal(Number(statement.closing),Number(direct));
  const originalMovement=(await pool.query('SELECT * FROM movements WHERE customer_id=$1 LIMIT 1',[customer.id])).rows[0];
  await assert.rejects(correctMovement(owner,{id:originalMovement.id,revision:0,action:'DELETE',reason:'Locked invoice test'}),/finalized invoice/);
- await assert.rejects(saveFormat({...owner,role:'RENTAL_STAFF'},{module:'party',settings:defaultFormat('party')}),/Only the owner/);
+ await assert.rejects(saveFormat({...owner,role:'RENTAL_STAFF'},{module:'party',settings:defaultFormat('party')}),/Access denied/);
  await saveFormat(owner,{module:'party',settings:{...defaultFormat('party'),orientation:'landscape',footer:'Test export'}});
  assert.equal((await loadFormats()).party.orientation,'landscape');
  for(const format of ['pdf','xlsx']){
   const out=await partyExport(new URLSearchParams({ledger:ledger.id,start:'1900-01-01',end:today,format}));
   await writeFile('test-results/rental-shift/party-ledger.'+format,new Uint8Array(out.bytes));
-  if(format==='xlsx'){const workbook=new ExcelJS.Workbook();await workbook.xlsx.load(Buffer.from(out.bytes) as any);const text=JSON.stringify(workbook.getWorksheet(1)!.getSheetValues());assert.ok(text.includes('Jyoti Engineering & Scarfolding Pvt Ltd'));assert.ok(text.includes('Closing Balance'));assert.equal(workbook.getWorksheet(1)!.pageSetup.orientation,'landscape');}
+  if(format==='xlsx'){const workbook=new ExcelJS.Workbook();await workbook.xlsx.load(Buffer.from(out.bytes) as any);const text=JSON.stringify(workbook.getWorksheet(1)!.getSheetValues());assert.ok(text.includes('JYOTI SCAFFOLD PRIVATE LIMITED'));assert.ok(text.includes('Closing Balance'));assert.equal(workbook.getWorksheet(1)!.pageSetup.orientation,'landscape');}
  }
  console.log('PASS: party ledger matches posted balances, PDF/Excel exports share format settings, and finalized movements remain locked.');
  console.log('PASS: automatic receipt/payment double entry, partial/full/split allocations, reversal recalculation and concurrent retry idempotency.');
  const {cancelVoucher}=await import('../src/rental/cancel-voucher');
  const cancelOriginal=(await pool.query("SELECT * FROM rental_acc_vouchers v WHERE source_invoice_id IS NULL AND reverses_id IS NULL AND NOT EXISTS(SELECT 1 FROM rental_acc_vouchers r WHERE r.reverses_id=v.id) ORDER BY created_at LIMIT 1")).rows[0];
  const cancellation={id:cancelOriginal.id,submission_id:randomUUID(),date:new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'}),reason:'Test cancellation'};
- await assert.rejects(cancelVoucher({...owner,role:'RENTAL_STAFF'},cancellation),/Only the owner/);
+ await assert.rejects(cancelVoucher({...owner,role:'RENTAL_STAFF'},cancellation),/Access denied/);
  await cancelVoucher(owner,cancellation);await cancelVoucher(owner,cancellation);
  assert.equal((await pool.query('SELECT count(*) FROM rental_acc_vouchers WHERE reverses_id=$1',[cancelOriginal.id])).rows[0].count,'1');
  await assert.rejects(cancelVoucher(owner,{...cancellation,submission_id:randomUUID()}),/already been reversed/);

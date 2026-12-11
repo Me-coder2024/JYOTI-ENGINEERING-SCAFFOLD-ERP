@@ -1,18 +1,18 @@
 'use client';
+import {companyFetch} from '@/shared/company-client';
 import {useEffect,useState} from 'react';
 import ChallanFormatSettings from './challan-format-ui';
 import {defaultFormat,reportColumns,type LedgerFormat,type LedgerModule} from './ledger-formats';
 export default function LedgerFormatSettings(){
  const [category,setCategory]=useState<'ledger'|'challan'>('ledger');
  const [module,setModule]=useState<LedgerModule>('material'),[formats,setFormats]=useState({material:defaultFormat('material'),party:defaultFormat('party')}),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
- useEffect(()=>{fetch('/api/rental/accounting/formats').then(async r=>{const d=await r.json();if(!r.ok)throw new Error(d.error);setFormats(d);setReady(true);}).catch(e=>setMessage(e.message));},[]);
+ useEffect(()=>{companyFetch('/api/rental/accounting/formats').then(async r=>{const d=await r.json();if(!r.ok)throw new Error(d.error);setFormats(d);setReady(true);}).catch(e=>setMessage(e.message));},[]);
  const value=formats[module];
  function change(patch:Partial<LedgerFormat>){setFormats({...formats,[module]:{...value,...patch}});setMessage('');}
- return <section className="panel" style={{padding:24,marginTop:24}}><h2>Document export formats</h2><p>Owner settings apply to future PDF and Excel exports. Transaction data stays unchanged. Use Print / PDF in the selected ledger to preview the saved layout.</p>
+ return <section className="panel" style={{padding:24,marginTop:24}}><h2>Document export formats</h2><p>The company letterhead is shared with invoices and challans. Edit it in Company Settings. These controls apply to the report body. Transaction data stays unchanged. Use Print / PDF in the selected ledger to preview the saved layout.</p>
  <label className="field"><span>Document format</span><select value={category==='challan'?'challan':module} onChange={e=>{if(e.target.value==='challan')setCategory('challan');else{setCategory('ledger');setModule(e.target.value as LedgerModule);}}}><option value="material">Material ledger</option><option value="party">Party ledger</option><option value="challan">Challan</option></select></label>
- {category==='challan'?<ChallanFormatSettings/>:<form onSubmit={async e=>{e.preventDefault();setBusy(true);setMessage('');try{const r=await fetch('/api/rental/accounting/formats',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({module,settings:value})});const d=await r.json();if(!r.ok)throw new Error(d.error);setMessage('Format saved. New exports use this layout.');}catch(e){setMessage((e as Error).message);}finally{setBusy(false);}}}>
+ {category==='challan'?<ChallanFormatSettings/>:<form onSubmit={async e=>{e.preventDefault();setBusy(true);setMessage('');try{const r=await companyFetch('/api/rental/accounting/formats',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({module,settings:value})});const d=await r.json();if(!r.ok)throw new Error(d.error);setMessage('Format saved. New exports use this layout.');}catch(e){setMessage((e as Error).message);}finally{setBusy(false);}}}>
  <div className="form-grid">
- <label className="field"><span>Company heading</span><input required maxLength={100} value={value.heading} onChange={e=>change({heading:e.target.value})}/></label>
  <label className="field"><span>Report title</span><input required maxLength={80} value={value.title} onChange={e=>change({title:e.target.value})}/></label>
  <label className="field"><span>A4 orientation</span><select value={value.orientation} onChange={e=>change({orientation:e.target.value as 'portrait'|'landscape'})}><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
  <label className="field"><span>Text size</span><input required type="number" min="7" max="12" step="1" value={value.font_size} onChange={e=>change({font_size:Number(e.target.value)})}/></label>

@@ -1,4 +1,4 @@
-import {PDFDocument,StandardFonts,rgb} from 'pdf-lib';
+import {PDFDocument,StandardFonts,rgb,type PDFImage} from 'pdf-lib';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import Decimal from 'decimal.js';
@@ -14,14 +14,14 @@ export function quotationAmounts(s:Row){
 export async function quotationPdf(record:Row){
  const s=record.snapshot,c=s.company,customer=s.customer,a=quotationAmounts(s);
  const pdf=await PDFDocument.create(),font=await pdf.embedFont(StandardFonts.Helvetica),bold=await pdf.embedFont(StandardFonts.HelveticaBold);
- const logo=await pdf.embedPng(await readFile(path.join(process.cwd(),'public/branding/jyoti-logo.png')));
+ let logo:PDFImage|undefined;try{if(c.logo?.startsWith('data:image/jpeg;'))logo=await pdf.embedJpg(Buffer.from(c.logo.split(',')[1],'base64'));else if(c.logo?.startsWith('data:image/png;'))logo=await pdf.embedPng(Buffer.from(c.logo.split(',')[1],'base64'));else if(c.use_default_branding!==false)logo=await pdf.embedPng(await readFile(path.join(process.cwd(),'public/branding/jyoti-logo.png')));}catch{}
  const W=612,H=792,L=51,R=522,width=471;let page=pdf.addPage([W,H]),y=0;
  const clean=(v:unknown)=>String(v??'').replaceAll('₹','INR ').replace(/[^\x20-\x7e\n]/g,' ');
  const wrap=(v:unknown,w:number,size=7,strong=false)=>{const f=strong?bold:font,ls:string[]=[];for(const para of clean(v).split('\n')){let line='';for(const word of para.split(' ')){if(f.widthOfTextAtSize(line+(line?' ':'')+word,size)>w&&line){ls.push(line);line='';}for(const ch of (line?' ':'')+word){if(f.widthOfTextAtSize(line+ch,size)>w&&line){ls.push(line);line='';}line+=ch;}}ls.push(line);}return ls;};
  const text=(v:unknown,x:number,top:number,size=7,strong=false)=>page.drawText(clean(v),{x,y:top,size,font:strong?bold:font});
  const center=(v:unknown,top:number,size=8,strong=false)=>text(v,(W-(strong?bold:font).widthOfTextAtSize(clean(v),size))/2,top,size,strong);
  function head(){
-  page.drawImage(logo,{x:L,y:H-126,width:78,height:78});
+  if(logo)page.drawImage(logo,{x:L,y:H-126,width:78,height:78});
   page.drawRectangle({x:130,y:H-73,width:392,height:19,color:rgb(.62,.62,.62),borderColor:rgb(.3,.3,.3),borderWidth:.5});
   const name=clean(c.name||'JYOTI ENGINEERING').toUpperCase(),sz=Math.min(17,380/bold.widthOfTextAtSize(name,1));
   page.drawText(name,{x:130+(392-bold.widthOfTextAtSize(name,sz))/2,y:H-69,size:sz,font:bold,color:rgb(.08,.53,.78)});

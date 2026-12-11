@@ -5,7 +5,7 @@ import {AccessError} from '@/shared/access';
 import {validGstin} from '@/rental/gst';
 import {gstChallenge,lookupPortal} from '@/rental/gst-live';
 import {lookupProvider} from '@/rental/gst-provider';
-import {pool} from '@/lib/db';
+import {globalPool as pool} from '@/lib/db';
 import {z} from 'zod';
 export const runtime='nodejs';
 export const maxDuration=45;

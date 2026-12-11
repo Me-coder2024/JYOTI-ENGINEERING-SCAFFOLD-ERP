@@ -11,6 +11,7 @@ export function amountWords(value:string):string{
  const [r,p]=cash(value).split('.');return 'INR '+words(Number(r))+(Number(p)?' and '+words(Number(p))+' Paise':'')+' Only';
 }
 async function layout(company:Row,title:string,branded=false){
+ branded=branded&&company.use_default_branding!==false;
  const doc=await PDFDocument.create(),font=await doc.embedFont(StandardFonts.Helvetica),bold=await doc.embedFont(StandardFonts.HelveticaBold);let page:PDFPage,y=0;
  const letterhead=branded?await doc.embedPng(await readFile(path.join(process.cwd(),'public/branding/jyoti-letterhead.png'))):undefined,footer=branded?await doc.embedPng(await readFile(path.join(process.cwd(),'public/branding/jyoti-footer.png'))):undefined;
  let logo:PDFImage|undefined;try{if(company.logo?.startsWith('data:image/png;base64,'))logo=await doc.embedPng(Buffer.from(company.logo.split(',')[1],'base64'));else if(company.logo?.startsWith('data:image/jpeg;base64,'))logo=await doc.embedJpg(Buffer.from(company.logo.split(',')[1],'base64'));}catch{}

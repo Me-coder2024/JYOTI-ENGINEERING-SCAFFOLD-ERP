@@ -1,7 +1,7 @@
 import nextEnv from '@next/env';
 import { readFile, readdir } from 'node:fs/promises';
 nextEnv.loadEnvConfig(process.cwd());
-const { pool } = await import('../src/lib/db');
+const { globalPool: pool } = await import('../src/lib/db');
 const client=await pool.connect();
 try {
  await client.query('BEGIN');
@@ -14,6 +14,8 @@ try {
   await client.query('INSERT INTO schema_migrations(name) VALUES($1)',[file]);
   console.log('Applied '+file);
  }
+ const {migrateCompany}=await import('../src/shared/company-migrations');
+ for(const company of (await client.query("SELECT schema_name FROM public.erp_companies WHERE schema_name<>'public'")).rows)await migrateCompany(client,company.schema_name);
  await client.query('COMMIT');
 }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 console.log('PostgreSQL schema is ready.');

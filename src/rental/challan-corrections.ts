@@ -1,3 +1,4 @@
+import {customerRate} from './customer-rate';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {transaction} from '@/lib/db';
@@ -32,8 +33,10 @@ export async function correctChallan(user:User,input:unknown){
     if(!item||(!previous&&first.type==='DISPATCH'&&!item.active))throw new AccessError('Choose an active material.');
     if(line.damaged_quantity>line.quantity||(first.type==='DISPATCH'&&line.damaged_quantity))throw new AccessError('Damaged pieces must be part of a return.');
     if(line.damaged_quantity&&Number(previous?.damage_price??item.material_value)<=0)throw new AccessError('Set the material replacement price before recording damage.');
-    if(first.type==='DISPATCH'&&!previous&&line.rental_rate==null)throw new AccessError('Enter a rental rate for each added material.');
-    next.push({...first,...previous,...line,id:previous?.id||randomUUID(),date:d.date,reference:first.reference,challan_id:batch,revision:(previous?.revision??-1)+1,note:d.note,vehicle_no:d.vehicle_no,contact_phone:d.contact_phone,delivery_site:d.delivery_site,damage_price:previous?.damage_price??item.material_value,rental_rate:first.type==='DISPATCH'?(line.rental_rate??previous?.rental_rate??null):null,lock_until:first.type==='DISPATCH'?addDays(d.date!,previous?daysBetween(previous.date,previous.lock_until):customer.locking_days):null,created_at:previous?.created_at||new Date()});
+    if(!can(user,'challan_rates','edit')&&line.rental_rate!=null&&(previous?.rental_rate==null||Number(line.rental_rate)!==Number(previous.rental_rate)))throw new AccessError('Challan rate entry permission is required.',403);
+    const rate=first.type==='DISPATCH'?(line.rental_rate??(previous?previous.rental_rate:await customerRate(db,first.customer_id,line.item_id,d.date!))??null):null;
+    const ratePending=first.type==='DISPATCH'&&(previous?(previous.rate_pending&&rate===null):rate===null);
+    next.push({...first,...previous,...line,id:previous?.id||randomUUID(),date:d.date,reference:first.reference,challan_id:batch,revision:(previous?.revision??-1)+1,note:d.note,vehicle_no:d.vehicle_no,contact_phone:d.contact_phone,delivery_site:d.delivery_site,damage_price:previous?.damage_price??item.material_value,rental_rate:rate,rate_pending:ratePending,lock_until:first.type==='DISPATCH'?addDays(d.date!,previous?daysBetween(previous.date,previous.lock_until):customer.locking_days):null,created_at:previous?.created_at||new Date()});
    }
   }
   const affected=[...new Set([...old,...next].map(m=>m.item_id))],revised=[...all.filter(m=>!ids.has(m.id)),...next];
@@ -44,7 +47,7 @@ export async function correctChallan(user:User,input:unknown){
   await db.query('DELETE FROM dispatch_lots WHERE id=ANY($1::uuid[])',[removed]);
   await db.query('DELETE FROM movements WHERE id=ANY($1::uuid[])',[removed]);
   for(const m of next){
-   await db.query(`INSERT INTO movements(id,customer_id,item_id,date,type,quantity,lock_until,damaged_quantity,damage_price,note,rental_rate,reference,challan_id,vehicle_no,site_name,contact_phone,delivery_site,stock_type,revision,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT(id) DO UPDATE SET date=$4,quantity=$6,lock_until=$7,damaged_quantity=$8,note=$10,rental_rate=$11,challan_id=$13,vehicle_no=$14,contact_phone=$16,delivery_site=$17,stock_type=$18,revision=$19`,[m.id,m.customer_id,m.item_id,m.date,m.type,m.quantity,m.lock_until,m.damaged_quantity,m.damage_price,m.note,m.rental_rate,m.reference,m.challan_id,m.vehicle_no,m.site_name,m.contact_phone,m.delivery_site,m.stock_type,m.revision,m.created_at]);
+   await db.query(`INSERT INTO movements(id,customer_id,item_id,date,type,quantity,lock_until,damaged_quantity,damage_price,note,rental_rate,reference,challan_id,vehicle_no,site_name,contact_phone,delivery_site,stock_type,revision,created_at,rate_pending) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) ON CONFLICT(id) DO UPDATE SET date=$4,quantity=$6,lock_until=$7,damaged_quantity=$8,note=$10,rental_rate=$11,challan_id=$13,vehicle_no=$14,contact_phone=$16,delivery_site=$17,stock_type=$18,revision=$19,rate_pending=$21`,[m.id,m.customer_id,m.item_id,m.date,m.type,m.quantity,m.lock_until,m.damaged_quantity,m.damage_price,m.note,m.rental_rate,m.reference,m.challan_id,m.vehicle_no,m.site_name,m.contact_phone,m.delivery_site,m.stock_type,m.revision,m.created_at,!!m.rate_pending]);
    if(m.type==='DISPATCH')await db.query('INSERT INTO dispatch_lots(id,customer_id,item_id,original_quantity,dispatch_date,lock_until) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET original_quantity=$4,dispatch_date=$5,lock_until=$6',[m.id,m.customer_id,m.item_id,m.quantity,m.date,m.lock_until]);
   }
   for(const a of allocations)await db.query('INSERT INTO return_allocations(return_id,lot_id,quantity,return_date,billing_date) VALUES($1,$2,$3,$4,$5)',[a.return_id,a.lot_id,a.quantity,a.return_date,a.billing_date]);

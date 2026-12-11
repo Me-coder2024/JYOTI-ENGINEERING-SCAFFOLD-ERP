@@ -4,6 +4,11 @@ export function authorizeRequest(user:User,path:string,method:string,body:Record
  const read=method==='GET'||method==='HEAD';
  if(path==='/api/shared/logout')return;
  if(path.startsWith('/api/shared/')){if(!canManageUsers(user))throw new AccessError('Users & Permissions administration required.',403);return;}
+ if(path==='/api/companies'){
+  if(read||body.action==='switch')return;
+  if(user.role==='OWNER'&&['create','members'].includes(body.action))return;
+  throw new AccessError('Only an owner can create companies or change company access.',403);
+ }
  if(path==='/api/state'&&read)return;
  const p=path.split('/').filter(Boolean);
  let module:Module|undefined,action:Action=read?'view':body.id?'edit':'create';
@@ -37,6 +42,7 @@ export function authorizeRequest(user:User,path:string,method:string,body:Record
 export function filterState(user:User,state:Record<string,any>){
  const data={...state};
  const lookup=['challans','invoices','quotations'].some(m=>can(user,m as Module,'create')||can(user,m as Module,'edit'));
+ if(!can(user,'challans')&&!can(user,'challans','create')&&!can(user,'challans','edit'))data.customer_rates=[];
  const history=can(user,'challans')||can(user,'material_ledger')||can(user,'reports');
  if(!history){data.movements=[];data.balances=[];}
  else if(!can(user,'challans'))data.movements=data.movements.map((m:any)=>({id:m.id,customer_id:m.customer_id,item_id:m.item_id,date:m.date,type:m.type,quantity:m.quantity,reference:m.reference,site_name:m.site_name,created_at:m.created_at}));
