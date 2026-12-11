@@ -220,3 +220,28 @@
 }
 
 .company-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:12px 24px;background:#edf5f8;border-bottom:1px solid #cbd5e1;color:#163c50}.company-toolbar select,.company-editor input:not([type=checkbox]){padding:8px;border:1px solid #94a3b8;border-radius:5px;max-width:100%;margin-left:8px}.company-toolbar button,.company-editor button{padding:8px 12px;border:1px solid #94a3b8;border-radius:5px;background:white;cursor:pointer}.company-toolbar [role=alert]{width:100%;color:#991b1b}.company-editor{margin:20px auto;padding:24px;max-width:760px;background:white;border:1px solid #cbd5e1;border-radius:8px}.company-editor fieldset{margin:16px 0;padding:16px}.company-editor fieldset label{display:block;margin:10px 0}.company-editor input[type=checkbox]{margin-right:8px}.company-editor p{margin:12px 0;color:#475569}.company-toolbar button:disabled,.company-editor button:disabled{opacity:.6;cursor:wait}
+
+/* Keep company controls in the content column beside the fixed rental sidebar. */
+.erp-fixed-sidebar .company-controls{margin-left:204px}
+.erp-wrapper .company-toolbar{min-height:76px;padding:12px 26px;gap:16px;background:#fff;border-bottom:1px solid var(--desk-line);color:var(--desk-ink)}
+.company-picker{display:flex;align-items:center;gap:12px;min-width:0;flex:1}
+.company-picker-icon{display:grid;place-items:center;flex-shrink:0;width:38px;height:38px;background:#eaf2fc;color:#2f64a4;border:1px solid #d8e5f5;border-radius:10px}
+.company-picker-field{display:flex;flex-direction:column;gap:4px;min-width:0;width:min(100%,360px)}
+.company-picker-caption{font-size:9px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:var(--desk-muted)}
+.erp-wrapper .company-picker select{width:100%;max-width:100%;margin:0;padding:5px 24px 5px 0;border:0;background:transparent;color:var(--desk-blue-dark);font-size:13px;font-weight:650;text-overflow:ellipsis;cursor:pointer}
+.company-toolbar-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.erp-wrapper .company-toolbar button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:8px 12px;border:1px solid var(--desk-line);border-radius:7px;background:#fff;color:#45617f;font-size:11px;font-weight:600;transition:background .15s,border-color .15s}
+.erp-wrapper .company-toolbar button:hover{background:#f3f7fc;border-color:#9db8d8}
+.erp-wrapper .company-toolbar .company-create-button{background:#24558e;border-color:#24558e;color:white}
+.erp-wrapper .company-toolbar .company-create-button:hover{background:#173b67}
+.erp-wrapper .company-editor{margin:20px 26px;padding:24px;max-width:760px;border-color:var(--desk-line);border-radius:12px;box-shadow:0 6px 24px #24364b08}
+.erp-wrapper .company-editor h2{margin:0 0 18px;color:var(--desk-blue-dark)}
+.erp-wrapper .company-editor fieldset{border:1px solid var(--desk-line);border-radius:8px}
+.erp-wrapper .company-editor legend{padding:0 6px;font-size:12px;font-weight:600;color:#45617f}
+.erp-wrapper .company-editor input:not([type=checkbox]){border-color:var(--desk-line);padding:10px;border-radius:7px}
+.erp-wrapper .company-editor input[type=checkbox]{accent-color:#24558e}
+.erp-wrapper .company-editor button{font-size:12px;border-radius:7px;border-color:var(--desk-line);color:#45617f}
+.erp-wrapper .company-editor button[type=submit]{background:#24558e;border-color:#24558e;color:white}
+@media(max-width:850px){.erp-fixed-sidebar .company-controls{margin-left:180px}.erp-wrapper .company-toolbar{padding:12px 19px}.erp-wrapper .company-editor{margin:16px 19px}.company-picker{flex-basis:100%}}
+@media(max-width:650px){.erp-fixed-sidebar .company-controls{margin-left:0}.erp-wrapper .company-toolbar{padding:12px 14px;gap:10px}.company-picker-field{width:100%}.company-toolbar-actions{width:100%}.company-toolbar-actions button{flex:1}.erp-wrapper .company-editor{margin:14px;padding:18px}.company-editor input:not([type=checkbox]){display:block;margin:8px 0 0;width:100%}}
+@media print{.company-controls{display:none!important}}

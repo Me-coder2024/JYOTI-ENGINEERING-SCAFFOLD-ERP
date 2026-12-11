@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useState,type ReactNode} from 'react';
+import {Building2,Plus,Users} from 'lucide-react';
 import type {User} from './access';
 import {setClientCompany} from './company-client';
 type Directory={companies:{id:string;name:string}[];selected:string;staff:{id:string;name:string}[];members:{company_id:string;user_id:string}[]};
@@ -14,9 +15,9 @@ export default function CompanyWorkspace({user,children}:{user:User;children:Rea
  useEffect(()=>{let active=true;api().then((d:Directory)=>{if(active){setClientCompany(d.selected||'');setDirectory(d);}}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[]);
  async function switchCompany(id:string){setBusy(true);setError('');try{await api({action:'switch',id});window.location.reload();}catch(e){setError((e as Error).message);setBusy(false);}}
  function open(next:'create'|'members'){setMode(next);setError('');setName('');setCopyCustomers(false);setCopyItems(false);setRequestId(crypto.randomUUID());setMembers(next==='members'?directory!.members.filter(m=>m.company_id===directory!.selected).map(m=>m.user_id):[]);}
- return <><section className="company-toolbar" aria-label="Company workspace">
-  {directory&&directory.companies.length>0&&<><label>Company <select aria-label="Active company" value={directory.selected} disabled={busy||!!mode} onChange={e=>void switchCompany(e.target.value)}>{directory.companies.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-   {user.role==='OWNER'&&<><button disabled={busy} onClick={()=>open('create')}>Create company</button><button disabled={busy} onClick={()=>open('members')}>Company access</button></>}</>}
+ return <><div className="company-controls"><section className="company-toolbar" aria-label="Company workspace">
+  {directory&&directory.companies.length>0&&<><label className="company-picker"><span className="company-picker-icon"><Building2 size={19}/></span><span className="company-picker-field"><span className="company-picker-caption">Active company</span><select aria-label="Active company" value={directory.selected} disabled={busy||!!mode} onChange={e=>void switchCompany(e.target.value)}>{directory.companies.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></span></label>
+   {user.role==='OWNER'&&<div className="company-toolbar-actions"><button className="company-create-button" disabled={busy} onClick={()=>open('create')}><Plus size={15}/>Create company</button><button disabled={busy} onClick={()=>open('members')}><Users size={15}/>Company access</button></div>}</>}
   {!directory&&!error&&<span>Loading companies…</span>}
   {directory&&!directory.companies.length&&<p>No companies are assigned to your account. Ask the owner to grant company access.</p>}
   {error&&<p role="alert">{error} {!directory&&<button onClick={()=>{setError('');void load().catch(e=>setError(e.message));}}>Retry</button>}</p>}
@@ -38,6 +39,7 @@ export default function CompanyWorkspace({user,children}:{user:User;children:Rea
   </fieldset>
   <button type="submit" disabled={busy}>{busy?'Saving…':mode==='create'?'Create company':'Save access'}</button> <button type="button" disabled={busy} onClick={()=>setMode(null)}>Cancel</button>
  </form></section>}
+ </div>
  {directory?.selected&&children}
  </>;
 }
