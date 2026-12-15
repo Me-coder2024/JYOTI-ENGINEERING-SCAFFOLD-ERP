@@ -1,4 +1,4 @@
-import {customerRate} from './customer-rate';
+import {clearAllocations,writeAllocations,writeChallanRows} from './challan-storage';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {transaction} from '@/lib/db';
@@ -25,33 +25,46 @@ export async function correctChallan(user:User,input:unknown){
    const existingIds=d.lines!.flatMap(l=>l.id?[l.id]:[]);
    if(new Set(existingIds).size!==existingIds.length)throw new AccessError('Each saved challan line can only be included once.');
    const customer=(await db.query('SELECT locking_days FROM customers WHERE id=$1',[first.customer_id])).rows[0];
+   const itemIds=[...new Set(d.lines!.map(l=>l.item_id))];
+   const items=new Map((await db.query(`SELECT i.id,i.material_value,i.active,
+     (SELECT r.rate FROM rates r WHERE r.item_id=i.id AND r.effective_from<=$2 ORDER BY r.effective_from DESC LIMIT 1) AS standard
+     FROM items i WHERE i.id=ANY($1::uuid[])`,[itemIds,d.date])).rows.map(i=>[i.id,i]));
+   // The locked history is already ordered by date, creation time and id.
+   const remembered=new Map<string,string>();
+   for(const m of all)if(m.date<=d.date!&&m.type==='DISPATCH'&&m.rental_rate!=null&&!m.rate_pending)
+     remembered.set(m.item_id,m.rental_rate);
+   let nextCreatedAt=all.reduce((ms,m)=>m.date===d.date?Math.max(ms,m.created_at.getTime()+1):ms,Date.now());
    for(const line of d.lines!){
     const previous=line.id?old.find(m=>m.id===line.id):undefined;
     if(line.id&&!previous)throw new AccessError('An item does not belong to this challan.');
     if(previous&&previous.item_id!==line.item_id)throw new AccessError('Remove the old item and add a new line to change material.');
-    const item=(await db.query('SELECT * FROM items WHERE id=$1',[line.item_id])).rows[0];
+    const item=items.get(line.item_id);
     if(!item||(!previous&&first.type==='DISPATCH'&&!item.active))throw new AccessError('Choose an active material.');
     if(line.damaged_quantity>line.quantity||(first.type==='DISPATCH'&&line.damaged_quantity))throw new AccessError('Damaged pieces must be part of a return.');
     if(line.damaged_quantity&&Number(previous?.damage_price??item.material_value)<=0)throw new AccessError('Set the material replacement price before recording damage.');
     if(!can(user,'challan_rates','edit')&&line.rental_rate!=null&&(previous?.rental_rate==null||Number(line.rental_rate)!==Number(previous.rental_rate)))throw new AccessError('Challan rate entry permission is required.',403);
-    const rate=first.type==='DISPATCH'?(line.rental_rate??(previous?previous.rental_rate:await customerRate(db,first.customer_id,line.item_id,d.date!))??null):null;
+    const rate=first.type==='DISPATCH'?(line.rental_rate??(previous?previous.rental_rate:remembered.get(line.item_id)??item.standard)??null):null;
     const ratePending=first.type==='DISPATCH'&&(previous?(previous.rate_pending&&rate===null):rate===null);
-    next.push({...first,...previous,...line,id:previous?.id||randomUUID(),date:d.date,reference:first.reference,challan_id:batch,revision:(previous?.revision??-1)+1,note:d.note,vehicle_no:d.vehicle_no,contact_phone:d.contact_phone,delivery_site:d.delivery_site,damage_price:previous?.damage_price??item.material_value,rental_rate:rate,rate_pending:ratePending,lock_until:first.type==='DISPATCH'?addDays(d.date!,previous?daysBetween(previous.date,previous.lock_until):customer.locking_days):null,created_at:previous?.created_at||new Date()});
+    next.push({...first,...previous,...line,id:previous?.id||randomUUID(),date:d.date,reference:first.reference,challan_id:batch,revision:(previous?.revision??-1)+1,note:d.note,vehicle_no:d.vehicle_no,contact_phone:d.contact_phone,delivery_site:d.delivery_site,damage_price:previous?.damage_price??item.material_value,rental_rate:rate,rate_pending:ratePending,lock_until:first.type==='DISPATCH'?addDays(d.date!,previous?daysBetween(previous.date,previous.lock_until):customer.locking_days):null,created_at:previous?.created_at||new Date(nextCreatedAt++)});
    }
   }
   const affected=[...new Set([...old,...next].map(m=>m.item_id))],revised=[...all.filter(m=>!ids.has(m.id)),...next];
   const allocations=[];
   for(const item of affected){try{allocations.push(...timelines(revised.filter(m=>m.item_id===item).map(m=>({...m,created_at:m.created_at.toISOString()})) as Movement[]).allocations);}catch(e){throw new AccessError('This change would invalidate a later return: '+(e as Error).message,409);}}
-  await db.query('DELETE FROM return_allocations WHERE return_id IN (SELECT id FROM movements WHERE customer_id=$1 AND item_id=ANY($2::uuid[]))',[first.customer_id,affected]);
-  const removed=old.filter(m=>!next.some(n=>n.id===m.id)).map(m=>m.id);
-  await db.query('DELETE FROM dispatch_lots WHERE id=ANY($1::uuid[])',[removed]);
-  await db.query('DELETE FROM movements WHERE id=ANY($1::uuid[])',[removed]);
-  for(const m of next){
-   await db.query(`INSERT INTO movements(id,customer_id,item_id,date,type,quantity,lock_until,damaged_quantity,damage_price,note,rental_rate,reference,challan_id,vehicle_no,site_name,contact_phone,delivery_site,stock_type,revision,created_at,rate_pending) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) ON CONFLICT(id) DO UPDATE SET date=$4,quantity=$6,lock_until=$7,damaged_quantity=$8,note=$10,rental_rate=$11,challan_id=$13,vehicle_no=$14,contact_phone=$16,delivery_site=$17,stock_type=$18,revision=$19,rate_pending=$21`,[m.id,m.customer_id,m.item_id,m.date,m.type,m.quantity,m.lock_until,m.damaged_quantity,m.damage_price,m.note,m.rental_rate,m.reference,m.challan_id,m.vehicle_no,m.site_name,m.contact_phone,m.delivery_site,m.stock_type,m.revision,m.created_at,!!m.rate_pending]);
-   if(m.type==='DISPATCH')await db.query('INSERT INTO dispatch_lots(id,customer_id,item_id,original_quantity,dispatch_date,lock_until) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET original_quantity=$4,dispatch_date=$5,lock_until=$6',[m.id,m.customer_id,m.item_id,m.quantity,m.date,m.lock_until]);
+  await clearAllocations(db,first.customer_id,affected);
+  const updated=new Map(next.map(m=>[m.id,m]));
+  const removed=old.filter(m=>!updated.has(m.id)).map(m=>m.id);
+  if(removed.length){
+   await db.query('DELETE FROM dispatch_lots WHERE id=ANY($1::uuid[])',[removed]);
+   await db.query('DELETE FROM movements WHERE id=ANY($1::uuid[])',[removed]);
   }
-  for(const a of allocations)await db.query('INSERT INTO return_allocations(return_id,lot_id,quantity,return_date,billing_date) VALUES($1,$2,$3,$4,$5)',[a.return_id,a.lot_id,a.quantity,a.return_date,a.billing_date]);
-  for(const m of old)await db.query('INSERT INTO rental_movement_revisions(movement_id,user_id,action,reason,before_record,after_record) VALUES($1,$2,$3,$4,$5,$6)',[m.id,user.id,next.some(n=>n.id===m.id)?'EDIT':'DELETE',d.reason,JSON.stringify(m),JSON.stringify(next.find(n=>n.id===m.id)||null)]);
+  await writeChallanRows(db,next,true);
+  await writeAllocations(db,allocations);
+  const revisions=old.map(m=>({movement_id:m.id,action:updated.has(m.id)?'EDIT':'DELETE',before_record:m,after_record:updated.get(m.id)||null}));
+  await db.query(`INSERT INTO rental_movement_revisions(movement_id,user_id,action,reason,before_record,after_record)
+    SELECT movement_id,$1,action,$2,before_record,COALESCE(after_record,'null'::jsonb)
+    FROM jsonb_to_recordset($3::jsonb) AS r(movement_id uuid,action text,before_record jsonb,after_record jsonb)`,
+    [user.id,d.reason,JSON.stringify(revisions)]);
   await db.query('INSERT INTO erp_audit(user_id,action,entity_id,details) VALUES($1,$2,$3,$4)',[user.id,'CHALLAN_'+d.action,first.id,JSON.stringify({reason:d.reason,before:old,after:next})]);
   return {ok:true,reference:first.reference};
  });

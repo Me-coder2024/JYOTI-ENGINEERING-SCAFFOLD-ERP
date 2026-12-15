@@ -1,4 +1,27 @@
 export type MaterialRow={date:string;type:string;reference:string;quantity:number;item_id:string;id:string;created_at?:string};
 export function materialGroups(items:{id:string;name:string}[],movements:MaterialRow[],start:string,end:string,item=''){
- return items.filter(i=>!item||i.id===item).map(i=>{const all=movements.filter(m=>m.item_id===i.id&&m.date<=end).sort((a,b)=>a.date.localeCompare(b.date)||String(a.created_at||'').localeCompare(String(b.created_at||''))||a.id.localeCompare(b.id));const opening=all.filter(m=>m.date<start).reduce((n,m)=>n+(m.type==='DISPATCH'?1:-1)*Number(m.quantity),0);const rows=all.filter(m=>m.date>=start);const issued=rows.filter(m=>m.type==='DISPATCH').reduce((n,m)=>n+Number(m.quantity),0),received=rows.filter(m=>m.type==='RETURN').reduce((n,m)=>n+Number(m.quantity),0);return {...i,opening,rows,issued,received,pending:opening+issued-received};}).filter(g=>g.rows.length||g.opening!==0);
+ const byItem=new Map<string,MaterialRow[]>();
+ for(const m of movements){
+   if(m.date>end || item&&m.item_id!==item)continue;
+   const rows=byItem.get(m.item_id)||[];
+   rows.push(m);byItem.set(m.item_id,rows);
+ }
+ return items.flatMap(i=>{
+   const all=byItem.get(i.id);
+   if(!all)return [];
+   let opening=0,issued=0,received=0;
+   const rows:MaterialRow[]=[];
+   for(const m of all){
+     const qty=Number(m.quantity);
+     if(m.date<start)opening+=m.type==='DISPATCH'?qty:-qty;
+     else{
+       rows.push(m);
+       if(m.type==='DISPATCH')issued+=qty;
+       if(m.type==='RETURN')received+=qty;
+     }
+   }
+   if(!rows.length&&!opening)return [];
+   rows.sort((a,b)=>a.date.localeCompare(b.date)||String(a.created_at||'').localeCompare(String(b.created_at||''))||a.id.localeCompare(b.id));
+   return [{...i,opening,rows,issued,received,pending:opening+issued-received}];
+ });
 }

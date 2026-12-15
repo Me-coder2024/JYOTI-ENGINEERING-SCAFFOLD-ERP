@@ -1,11 +1,11 @@
 import {invoiceDate as postingDate} from './invoice-date';
-import {paymentRowsSql,paymentSummary} from './payments';
+import {paymentRowsSql,withPayments} from './payments';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import Decimal from 'decimal.js';
 import {z} from 'zod';
 import type {PoolClient} from 'pg';
-import {pool,transaction} from '@/lib/db';
+import {readSnapshot,transaction} from '@/lib/db';
 import {AccessError,demand,type User} from '@/shared/access';
 const mfgToday=()=>new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
 const cash=(v:any)=>new Decimal(v).toFixed(2);
@@ -39,7 +39,8 @@ export async function postVoucher(user:User,input:unknown,client?:PoolClient){
  if(debit.lte(0)||!debit.eq(credit)||d.lines.some(l=>(l.debit>0)===(l.credit>0)))throw new AccessError('Each line must have either debit or credit, and total debits must equal total credits.');
  const run=async(db:PoolClient)=>{await db.query('SELECT pg_advisory_xact_lock(914715)');const existing=(await db.query('SELECT * FROM rental_acc_vouchers WHERE id=$1',[d.id])).rows[0];if(existing){if(!isDeepStrictEqual(existing.request_snapshot,d))throw new AccessError('Submission ID already used for a different voucher.',409);return {id:d.id,repeated:true};}
  const settings=(await db.query('SELECT * FROM rental_acc_accounting_settings WHERE id=1')).rows[0];if(!settings?.company_name)throw new AccessError('Set the accounting company and opening date first.');if(d.date<settings.financial_year_start||settings.closed_through&&d.date<=settings.closed_through)throw new AccessError('Voucher date is outside the open accounting period.');
- const lines:Record<string,any>[]=[];for(const l of d.lines){const ledger=(await db.query('SELECT * FROM rental_acc_ledgers WHERE id=$1 AND is_active',[l.ledger_id])).rows[0];if(!ledger)throw new AccessError('Choose active ledgers.');lines.push({...l,debit:cash(l.debit),credit:cash(l.credit),name:ledger.customer_id?ledger.party_details.mailing_name:ledger.name,group_name:ledger.group_name,customer_id:ledger.customer_id,party_details:ledger.party_details});}
+ const activeLedgers = new Map((await db.query('SELECT * FROM rental_acc_ledgers WHERE id=ANY($1::uuid[]) AND is_active',[d.lines.map(l=>l.ledger_id)])).rows.map(l=>[l.id,l]));
+ const lines:Record<string,any>[]=[];for(const l of d.lines){const ledger=activeLedgers.get(l.ledger_id);if(!ledger)throw new AccessError('Choose active ledgers.');lines.push({...l,debit:cash(l.debit),credit:cash(l.credit),name:ledger.customer_id?ledger.party_details.mailing_name:ledger.name,group_name:ledger.group_name,customer_id:ledger.customer_id,party_details:ledger.party_details});}
  const bank=(l:typeof lines[number])=>['Bank Accounts','Cash-in-Hand'].includes(l.group_name);
  if(raw?.entry_mode==='simple'){
  const partyLine=lines.find(l=>l.ledger_id===raw.party_ledger_id),bankLine=lines.find(l=>l.ledger_id===raw.bank_ledger_id);
@@ -53,7 +54,7 @@ export async function postVoucher(user:User,input:unknown,client?:PoolClient){
  if(d.type==='Purchase'&&!lines.some(l=>l.group_name==='Purchase Accounts'&&Number(l.debit)>0))throw new AccessError('Purchase must debit a purchase ledger.');
  if(d.reverses_id){if((await db.query('SELECT 1 FROM rental_acc_vouchers WHERE reverses_id=$1',[d.reverses_id])).rowCount)throw new AccessError('This voucher has already been reversed.',409);const original=(await db.query('SELECT * FROM rental_acc_vouchers WHERE id=$1',[d.reverses_id])).rows[0];if(!original||original.reverses_id||d.type!=='Journal'||d.source_invoice_id||d.date<original.date)throw new AccessError('Invalid reversal. Use a journal dated on or after the original voucher.');if(original.source_invoice_id)throw new AccessError('This is a finalized invoice charge. It cannot be deleted independently of the invoice; use a documented credit adjustment.',409);if(original.lines.length!==lines.length||!original.lines.every((o:any)=>lines.some(l=>l.ledger_id===o.ledger_id&&new Decimal(l.debit).eq(o.credit)&&new Decimal(l.credit).eq(o.debit))))throw new AccessError('A reversal must exactly reverse every original line.');}
  if(d.source_invoice_id){
-  const invoice=(await db.query(`SELECT * FROM invoices WHERE id=$1 AND status='FINAL'`,[d.source_invoice_id])).rows[0];
+  const invoice=(await db.query(`SELECT customer_id, invoice_date, finalized_at, generated_at, grand_total, subtotal, gst_amount FROM invoices WHERE id=$1 AND status='FINAL'`,[d.source_invoice_id])).rows[0];
   if(!invoice||d.type!=='Sales'||d.reverses_id||d.date!==postingDate(invoice))throw new AccessError('Linked sales voucher must use the final invoice date and exact total.');
   const customers=lines.filter(l=>l.group_name==='Sundry Debtors');
   if(Number(invoice.grand_total)>0?(customers.length!==1||customers[0].customer_id!==invoice.customer_id||!new Decimal(customers[0].debit).eq(invoice.grand_total)||Number(customers[0].credit)!==0):customers.length!==0)throw new AccessError('Debit the ledger linked to this invoice’s customer for the exact payable.');
@@ -67,12 +68,17 @@ export async function postVoucher(user:User,input:unknown,client?:PoolClient){
  if(d.details.allocations?.length&&d.details.receipt_invoice_id)throw new AccessError('Choose split allocations or a single invoice, not both.');
  if(new Set(allocations.map(a=>a.invoice_id)).size!==allocations.length)throw new AccessError('Allocate each invoice only once.');
  if(allocations.reduce((s,a)=>s.add(a.amount),new Decimal(0)).gt(debit))throw new AccessError('Invoice allocations exceed the receipt amount.');
+ const ids=allocations.map(a=>a.invoice_id);
+ const targets=new Map(ids.length?(await db.query(`SELECT id, invoice_date, finalized_at, generated_at, customer_id, grand_total
+   FROM invoices WHERE id=ANY($1::uuid[]) AND status='FINAL' ORDER BY id FOR UPDATE`,[ids])).rows.map(i=>[i.id,i]):[]);
+ const receipts=new Map(ids.length?(await db.query(`SELECT invoice_id,sum(total) paid FROM (${paymentRowsSql}) p
+   WHERE invoice_id=ANY($1::uuid[]) GROUP BY invoice_id`,[ids])).rows.map(p=>[p.invoice_id,p.paid]):[]);
  for(const allocation of allocations){
- const inv=(await db.query("SELECT * FROM invoices WHERE id=$1 AND status='FINAL' FOR UPDATE",[allocation.invoice_id])).rows[0];
+ const inv=targets.get(allocation.invoice_id);
  if(!inv||d.type!=='Receipt'||d.reverses_id||d.date<postingDate(inv))throw new AccessError('Choose a final invoice and a receipt date on or after its finalization.');
  const credits=lines.filter(l=>Number(l.credit)>0);
  if(credits.length!==1||credits[0].customer_id!==inv.customer_id||!lines.filter(l=>Number(l.debit)>0).every(bank))throw new AccessError('Credit this invoice customer and debit the receiving bank/cash account.');
- const paid=(await db.query('SELECT COALESCE(sum(total),0) paid FROM ('+paymentRowsSql+') p WHERE invoice_id=$1',[inv.id])).rows[0].paid;
+ const paid=receipts.get(inv.id)??0;
  if(new Decimal(paid).add(allocation.amount).gt(inv.grand_total))throw new AccessError('Receipt exceeds this invoice remaining balance.');
  }
  const n=(await db.query("SELECT nextval('rental_acc_voucher_number') n")).rows[0].n,number=`RV/${d.date.slice(0,4)}/${String(n).padStart(6,'0')}`;
@@ -80,4 +86,25 @@ export async function postVoucher(user:User,input:unknown,client?:PoolClient){
  return client?run(client):transaction(run);
 }
 export async function saveAccountingSettings(user:User,input:unknown){demand(user,'settings','edit');const d=z.object({company_name:text.min(1),financial_year_start:date,closed_through:z.union([date,z.literal('')])}).parse(input);if(d.closed_through&&d.closed_through>mfgToday())throw new AccessError('Cannot close a future period.');return transaction(async db=>{await db.query('SELECT pg_advisory_xact_lock(914715)');const old=(await db.query('SELECT * FROM rental_acc_accounting_settings WHERE id=1')).rows[0];if(old.closed_through&&(!d.closed_through||d.closed_through<old.closed_through))throw new AccessError('A closed period cannot be reopened here.');if((await db.query('SELECT 1 FROM rental_acc_vouchers LIMIT 1')).rowCount&&(old.company_name!==d.company_name||old.financial_year_start!==d.financial_year_start))throw new AccessError('Company mapping and opening date are locked after the first voucher.');await db.query('UPDATE rental_acc_accounting_settings SET company_name=$1,financial_year_start=$2,closed_through=$3,updated_by=$4,updated_at=now() WHERE id=1',[d.company_name,d.financial_year_start,d.closed_through||null,user.id]);await audit(db,user,'RENTAL_ACCOUNTING_SETTINGS','1',d);return {ok:true};});}
-export async function accountingState(){const [ledgers,vouchers,settings,invoices,customers,suppliers]=await Promise.all([pool.query('SELECT * FROM rental_acc_ledgers ORDER BY name'),pool.query('SELECT * FROM rental_acc_vouchers ORDER BY date DESC,created_at DESC'),pool.query('SELECT * FROM rental_acc_accounting_settings WHERE id=1'),pool.query(`SELECT id,invoice_no,COALESCE(invoice_date,(finalized_at AT TIME ZONE 'Asia/Kolkata')::date) AS date,customer_id,subtotal,gst_amount,grand_total,snapshot FROM invoices WHERE status='FINAL' ORDER BY finalized_at DESC`),pool.query('SELECT id,name FROM customers ORDER BY name'),pool.query('SELECT id,name FROM customers WHERE false')]);const payments=(await pool.query(paymentRowsSql)).rows;return {ledgers:ledgers.rows.map(l=>({...l,name:l.customer_id?[customers.rows.find(c=>c.id===l.customer_id)?.name,l.party_details.mailing_name].filter((n,i,a)=>n&&a.findIndex(v=>v?.toLowerCase()===n.toLowerCase())===i).join(' — ')||l.name:l.name})),vouchers:vouchers.rows,settings:settings.rows[0],invoices:invoices.rows.map(i=>({...i,...paymentSummary(i.grand_total,payments.filter(p=>p.invoice_id===i.id))})),customers:customers.rows,suppliers:suppliers.rows,today:mfgToday()};}
+export async function accountingState(){
+ const {ledgers,vouchers,settings,invoices,customers,payments}=await readSnapshot({
+   ledgers:'SELECT id,name,group_name,customer_id,party_details,supplier_id,is_active FROM rental_acc_ledgers ORDER BY name',
+   vouchers:`SELECT id,voucher_no,type,date,narration,reference,lines,total,source_invoice_id,reverses_id,details,created_at
+     FROM rental_acc_vouchers ORDER BY date DESC,created_at DESC`,
+   settings:'SELECT company_name,financial_year_start,closed_through FROM rental_acc_accounting_settings WHERE id=1',
+   invoices:`SELECT id,invoice_no,COALESCE(invoice_date,(finalized_at AT TIME ZONE 'Asia/Kolkata')::date) AS date,
+     customer_id,subtotal,gst_amount,grand_total,snapshot->'customer' AS customer
+     FROM invoices WHERE status='FINAL' ORDER BY finalized_at DESC`,
+   customers:'SELECT id,name FROM customers ORDER BY name',
+   payments:paymentRowsSql
+ });
+ const names = new Map(customers.map(c=>[c.id,c.name]));
+ // Receipts need the original party identity, never the full PDF snapshot (logo, bank, line items).
+ const bills=invoices.map(({customer,...i})=>({...i,snapshot:{customer:{
+   name:customer?.name,address:customer?.address,gst_no:customer?.gst_no
+ }}}));
+ return {
+   ledgers:ledgers.map(l=>({...l,name:l.customer_id?[names.get(l.customer_id),l.party_details.mailing_name].filter((n,i,a)=>n&&a.findIndex(v=>v?.toLowerCase()===n.toLowerCase())===i).join(' — ')||l.name:l.name})),
+   vouchers,settings:settings[0],invoices:withPayments(bills,payments),customers,suppliers:[],today:mfgToday()
+ };
+}

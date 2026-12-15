@@ -1,5 +1,5 @@
 'use client';
-import {companyFetch,getClientCompany} from '@/shared/company-client';
+import {companyFetch,getClientCompany,getClientUser} from '@/shared/company-client';
 import MaterialSearch from './material-search';
 import {customerLabel} from '@/rental/customer-identity';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -22,7 +22,8 @@ async function previewMovement(payload:unknown,signal:AbortSignal) {
 
 /* ── Draft persistence helpers ── */
 export const DRAFT_KEY_PREFIX='je_movement_draft_';
-export function draftKey(type:string){const company=getClientCompany();return DRAFT_KEY_PREFIX+(company==='00000000-0000-4000-8000-000000000001'?'':company+':')+type;}
+// Private to this tab, signed-in user, company and form. Never read legacy shared drafts.
+export function draftKey(type:string){return DRAFT_KEY_PREFIX+getClientUser()+':'+getClientCompany()+':'+type;}
 export interface DraftState{customer:string;date:string;lines:EntryLine[];note:string;reference:string;vehicle?:string;site?:string;contact_phone?:string;delivery_site?:string;savedAt:number;}
 
 export function hasDraftContent(state?:{customer?:string;reference?:string;note?:string;vehicle?:string;lines?:EntryLine[]}):boolean {
@@ -41,30 +42,30 @@ export function hasDraftContent(state?:{customer?:string;reference?:string;note?
 
 export function saveDraft(type:string,state:Omit<DraftState,'savedAt'>){
  try{
-  if(typeof window==='undefined'||typeof localStorage==='undefined') return;
+  if(typeof window==='undefined'||typeof sessionStorage==='undefined') return;
   if(!hasDraftContent(state)){
    clearMovementDraft(type);
    return;
   }
-  localStorage.setItem(draftKey(type),JSON.stringify({...state,savedAt:Date.now()}));
+  sessionStorage.setItem(draftKey(type),JSON.stringify({...state,savedAt:Date.now()}));
  }catch{}
 }
 
 export function loadDraft(type:string):DraftState|null{
  try{
-  if(typeof window==='undefined'||typeof localStorage==='undefined') return null;
-  const raw=localStorage.getItem(draftKey(type));if(!raw) return null;
+  if(typeof window==='undefined'||typeof sessionStorage==='undefined') return null;
+  const raw=sessionStorage.getItem(draftKey(type));if(!raw) return null;
   const draft=JSON.parse(raw) as DraftState;
   // Keep unfinished challans until explicitly discarded or successfully saved.
-  if(!hasDraftContent(draft)){localStorage.removeItem(draftKey(type));return null;}
+  if(!hasDraftContent(draft)){sessionStorage.removeItem(draftKey(type));return null;}
   return draft;
  }catch{return null;}
 }
 
 export function clearMovementDraft(type:string){
  try{
-  if(typeof window==='undefined'||typeof localStorage==='undefined') return;
-  localStorage.removeItem(draftKey(type));
+  if(typeof window==='undefined'||typeof sessionStorage==='undefined') return;
+  sessionStorage.removeItem(draftKey(type));
  }catch{}
 }
 
@@ -72,7 +73,7 @@ type MovementProps={canEnterRates?:boolean;data:RecordData;initial:RecordData;bu
 export function listMovementDrafts(type:string){
  const drafts:{slot:string;draft:DraftState}[]=[];
  if(typeof window==='undefined')return drafts;
- try{for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(key&&(key===draftKey(type)||key.startsWith(draftKey(type)+':'))){const slot=key.slice(draftKey('').length),draft=loadDraft(slot);if(draft)drafts.push({slot,draft});}}}catch{}
+ try{for(let i=0;i<sessionStorage.length;i++){const key=sessionStorage.key(i);if(key&&(key===draftKey(type)||key.startsWith(draftKey(type)+':'))){const slot=key.slice(draftKey('').length),draft=loadDraft(slot);if(draft)drafts.push({slot,draft});}}}catch{}
  return drafts.sort((a,b)=>b.draft.savedAt-a.draft.savedAt);
 }
 export default function MovementForm(props:MovementProps){
@@ -80,7 +81,7 @@ export default function MovementForm(props:MovementProps){
  const [slot,setSlot]=useState(()=>drafts[0]?.slot||props.initial.type+':'+crypto.randomUUID());
  const [showDrafts,setShowDrafts]=useState(false);
  const refresh=()=>setDrafts(listMovementDrafts(props.initial.type));
- return <><section className="form-section" aria-label="Challan drafts"><div className="row-actions" style={{display:'flex',flexWrap:'wrap',gap:12}}><button type="button" className="secondary" disabled={props.busy} onClick={()=>{refresh();setSlot(props.initial.type+':'+crypto.randomUUID());setShowDrafts(false);}}>Start new challan</button><button type="button" className="secondary" disabled={props.busy} onClick={()=>{refresh();setShowDrafts(v=>!v);}}>Saved challan drafts</button></div><p>Starting a new challan keeps your unfinished drafts on this browser. Saving one challan removes only its own draft.</p>{showDrafts&&<div>{drafts.length?drafts.map(({slot:id,draft})=><div key={id} className="row-actions" style={{display:'flex',gap:12,alignItems:'center',marginTop:12}}><span style={{flex:1}}>{draft.reference||'Unnumbered challan'} · {props.data.customers.find((c:RecordData)=>c.id===draft.customer)?.name||'Customer not selected'} · {draft.site||'Legacy / Unassigned'}<small> {new Date(draft.savedAt).toLocaleString()}</small></span><button type="button" className="secondary" disabled={props.busy} onClick={()=>{setSlot(id);setShowDrafts(false);}}>Continue draft</button></div>):<p>No saved drafts.</p>}</div>}</section><MovementEditor key={slot} {...props} draftSlot={slot}/></>;
+ return <><section className="form-section" aria-label="Challan drafts"><div className="row-actions" style={{display:'flex',flexWrap:'wrap',gap:12}}><button type="button" className="secondary" disabled={props.busy} onClick={()=>{refresh();setSlot(props.initial.type+':'+crypto.randomUUID());setShowDrafts(false);}}>Start new challan</button><button type="button" className="secondary" disabled={props.busy} onClick={()=>{refresh();setShowDrafts(v=>!v);}}>Saved challan drafts</button></div><p>Starting a new challan keeps your unfinished drafts in this tab until it closes. Saving one challan removes only its own draft.</p>{showDrafts&&<div>{drafts.length?drafts.map(({slot:id,draft})=><div key={id} className="row-actions" style={{display:'flex',gap:12,alignItems:'center',marginTop:12}}><span style={{flex:1}}>{draft.reference||'Unnumbered challan'} · {props.data.customers.find((c:RecordData)=>c.id===draft.customer)?.name||'Customer not selected'} · {draft.site||'Legacy / Unassigned'}<small> {new Date(draft.savedAt).toLocaleString()}</small></span><button type="button" className="secondary" disabled={props.busy} onClick={()=>{setSlot(id);setShowDrafts(false);}}>Continue draft</button></div>):<p>No saved drafts.</p>}</div>}</section><MovementEditor key={slot} {...props} draftSlot={slot}/></>;
 }
 function MovementEditor({data,initial,busy,onSave,renderCreate,draftSlot,canEnterRates=true}:{canEnterRates?:boolean;data:RecordData;initial:RecordData;busy:boolean;onSave:(value:RecordData)=>Promise<boolean>;renderCreate?:(kind:string,done:(id:string)=>void,name?:string)=>ReactNode;draftSlot:string}) {
  const isReturn=initial.type==='RETURN';
@@ -93,7 +94,7 @@ function MovementEditor({data,initial,busy,onSave,renderCreate,draftSlot,canEnte
  const [customer,setCustomer]=useState(restored?.customer||initial.customer_id||'');
  const [site,setSite]=useState(restored?.site||'');
  const sites:string[]=data.customers.find((c:RecordData)=>c.id===customer)?.sites||[];
- const legacyStock=isReturn&&data.movements.some((m:RecordData)=>m.customer_id===customer&&!m.site_name);
+ const legacyStock=isReturn&&(data.customers.find((c:RecordData)=>c.id===customer)?.unassigned||data.movements.some((m:RecordData)=>m.customer_id===customer&&!m.site_name));
  const [date,setDate]=useState<string>(restored?.date||data.today);
  const [lines,setLines]=useState<EntryLine[]>(restored?.lines?.length?restored.lines:[emptyLine()]);
  const [note,setNote]=useState(restored?.note||'');
@@ -132,7 +133,7 @@ function MovementEditor({data,initial,busy,onSave,renderCreate,draftSlot,canEnte
  useEffect(()=>{if(showDraftNotice){const t=setTimeout(()=>setShowDraftNotice(false),8000);return()=>clearTimeout(t);}},[showDraftNotice]);
 
  function standardRate(itemId:string,onDate=date,forCustomer=customer):string {
-  const saved=(data.customer_rates||[]).filter((r:RecordData)=>r.customer_id===forCustomer&&r.item_id===itemId&&r.date<=onDate).at(-1)?.rental_rate;
+  const saved=(data.customer_rates?.length?data.customer_rates:data.movements).filter((r:RecordData)=>r.customer_id===forCustomer&&r.item_id===itemId&&r.date<=onDate&&r.rental_rate!=null&&!r.rate_pending&&(!r.type||r.type==='DISPATCH')).at(-1)?.rental_rate;
   if(saved!=null)return String(Number(saved));
   const rate=data.rates.filter((r:RecordData)=>r.item_id===itemId&&r.effective_from<=onDate).at(-1)?.rate;
   return rate==null?'':String(Number(rate));

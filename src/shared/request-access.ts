@@ -42,7 +42,11 @@ export function authorizeRequest(user:User,path:string,method:string,body:Record
 export function filterState(user:User,state:Record<string,any>){
  const data={...state};
  const lookup=['challans','invoices','quotations'].some(m=>can(user,m as Module,'create')||can(user,m as Module,'edit'));
- if(!can(user,'challans')&&!can(user,'challans','create')&&!can(user,'challans','edit'))data.customer_rates=[];
+ const challanForm=can(user,'challans','create')||can(user,'challans','edit');
+ const invoiceForm=can(user,'invoices','create')||can(user,'invoices','edit');
+ const quoteForm=can(user,'quotations','create')||can(user,'quotations','edit');
+ if(!challanForm)data.customer_rates=[];
+ if(!invoiceForm)data.delivery_sites=[];
  const history=can(user,'challans')||can(user,'material_ledger')||can(user,'reports');
  if(!history){data.movements=[];data.balances=[];}
  else if(!can(user,'challans'))data.movements=data.movements.map((m:any)=>({id:m.id,customer_id:m.customer_id,item_id:m.item_id,date:m.date,type:m.type,quantity:m.quantity,reference:m.reference,site_name:m.site_name,created_at:m.created_at}));
@@ -50,8 +54,17 @@ export function filterState(user:User,state:Record<string,any>){
  if(!can(user,'quotations'))data.quotations=[];
  if(!can(user,'accounts'))data.company_financials=[];
  if(!can(user,'customers')&&!lookup&&!history&&!can(user,'invoices')&&!can(user,'sites')&&!can(user,'sites','create'))data.customers=[];
- else if(!can(user,'customers'))data.customers=data.customers.map((c:any)=>({id:c.id,name:c.name,sites:c.sites,address:c.address,gst_no:c.gst_no,state_code:c.state_code,locking_days:c.locking_days}));
+ else if(!can(user,'customers'))data.customers=data.customers.map((c:any)=>({
+   id:c.id,name:c.name,mailing_name:c.mailing_name,sites:c.sites,
+   ...(invoiceForm?{address:c.address}:{}),
+   ...(challanForm?{unassigned:c.unassigned}:{}),
+   ...(challanForm||quoteForm?{locking_days:c.locking_days}:{})
+ }));
  if(!can(user,'inventory')&&!lookup&&!history){data.items=[];data.rates=[];}
- if(!can(user,'settings')){const {name,gst_percent,terms}=data.company||{};data.company={name,gst_percent,terms};}
+ if(!can(user,'inventory')){
+  if(!challanForm&&!quoteForm)data.rates=[];
+  if(!quoteForm)data.items=(data.items||[]).map((i:any)=>({id:i.id,name:i.name,...(challanForm?{active:i.active}:{})}));
+ }
+ if(!can(user,'settings')){const {name,gst_percent}=data.company||{};data.company={name,gst_percent};}
  return data;
 }

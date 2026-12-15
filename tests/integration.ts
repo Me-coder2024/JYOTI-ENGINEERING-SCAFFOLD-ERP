@@ -33,7 +33,10 @@ try {
  const preview=await service.createInvoice({customer_id:customer.id,period_start:'2026-06-01',period_end:'2026-06-30',gst_percent:18},true) as any;
  assert.equal(preview.damage_total,'2400.00');
  assert.equal(preview.rental_total,'6540.00');
- assert.equal(preview.grand_total,'10549.20');
+ assert.equal(preview.subtotal,'8940.00');
+ assert.equal(preview.gst_amount,'1609.20');
+ assert.equal(preview.round_off,'-0.20');
+ assert.equal(preview.grand_total,'10549.00');
  const draft=await service.createInvoice({customer_id:customer.id,period_start:'2026-06-01',period_end:'2026-06-30',gst_percent:18}) as {id:string};
  await service.finalizeInvoice(draft.id,owner);
  const invoice=(await pool.query('SELECT * FROM invoices WHERE id=$1',[draft.id])).rows[0];

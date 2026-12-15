@@ -30,11 +30,7 @@ export default function RentalGateway({data,onNavigate,onCreate}:{data:Row;onNav
   document.addEventListener('keydown',handleKey);
   return()=>document.removeEventListener('keydown',handleKey);
  },[selected]);
- const quantity=data.balances.reduce((n:number,b:Row)=>n+b.physical,0);
- const onHire=data.balances.reduce((n:number,b:Row)=>n+b.physical*Number(data.items.find((i:Row)=>i.id===b.item_id)?.material_value||0),0);
- const committed=data.balances.reduce((n:number,b:Row)=>n+b.billable-b.physical,0);
- const active=new Set(data.balances.filter((b:Row)=>b.physical>0).map((b:Row)=>b.customer_id)).size;
- const pending=data.invoices.filter((i:Row)=>i.status==='FINAL').reduce((n:number,i:Row)=>n+Number(i.outstanding||0),0);
+ const {quantity,on_hire:onHire,committed,active,outstanding:pending}=data.stats;
  const amount=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0}).format(n);
  const menus=[
   {label:'MASTERS',items:[{label:'Customers',detail:'Party profiles',icon:Users,run:()=>onNavigate('Customers')},{label:'Item master',detail:'Materials & rates',icon:Boxes,run:()=>onNavigate('Item Master')},{label:'Chart of accounts',detail:'Ledgers & groups',icon:Wallet,href:'/rental/accounting?view=ledgers'}]},
@@ -47,7 +43,7 @@ export default function RentalGateway({data,onNavigate,onCreate}:{data:Row;onNav
   <div className="gateway-section-label"><Building2 size={15}/> ACTIVE COMPANY</div>
   <div className="gateway-company-mark">JE</div>
   <h2>{data.company.name?.trim()||'Set up your company'}</h2><p>Rental operations & accounting</p>
-  <dl><div><dt>Working date</dt><dd>{new Date(data.today+'T00:00:00').toLocaleDateString('en-IN',{day:'2-digit',month:'long',year:'numeric'})}</dd></div><div><dt>Registered customers</dt><dd>{data.customers.length}</dd></div><div><dt>Material catalog</dt><dd>{data.items.length} items</dd></div></dl>
+  <dl><div><dt>Working date</dt><dd>{new Date(data.today+'T00:00:00').toLocaleDateString('en-IN',{day:'2-digit',month:'long',year:'numeric'})}</dd></div><div><dt>Registered customers</dt><dd>{data.stats.customers}</dd></div><div><dt>Material catalog</dt><dd>{data.stats.items} items</dd></div></dl>
   <button className="text-button" onClick={()=>onNavigate('Settings')}><Settings size={14}/>Company & document settings<ChevronRight size={14}/></button>
   <div className="gateway-note"><span className="gateway-note-dot"/><div><strong>One connected workspace</strong><p>Dispatches, returns, billing and accounts, together.</p></div></div>
  </section>
@@ -58,7 +54,7 @@ export default function RentalGateway({data,onNavigate,onCreate}:{data:Row;onNav
  <a className="gateway-quotation" href="#" onClick={e=>{e.preventDefault();onNavigate('Quotations');}}><FileText size={18}/><span>Rental quotations<small>Prepare your next offer</small></span><ChevronRight size={15}/></a>
  </aside></div>
  <div className="gateway-stats">
- {[{label:'Material at site',value:quantity.toLocaleString('en-IN'),suffix:'pieces',icon:Boxes},{label:'Active customer sites',value:String(active),suffix:'customers',icon:Users},{label:'Final invoice outstanding',value:amount(pending),suffix:'after allocated receipts',icon:Wallet},{label:'Material value on hire',value:amount(onHire),suffix:'saved replacement values',icon:Truck},{label:'In minimum commitment',value:committed.toLocaleString('en-IN'),suffix:'returned pieces still billable',icon:PackageCheck},{label:'Movement entries',value:String(data.movements.length),suffix:'dispatches & returns',icon:Truck}].map(({label,value,suffix,icon:Icon})=><section key={label}><span className="gateway-stat-icon"><Icon size={18}/></span><div><p>{label}</p><strong>{value}</strong><small>{suffix}</small></div></section>)}
+ {[{label:'Material at site',value:quantity.toLocaleString('en-IN'),suffix:'pieces',icon:Boxes},{label:'Active customer sites',value:String(active),suffix:'customers',icon:Users},{label:'Final invoice outstanding',value:amount(pending),suffix:'after allocated receipts',icon:Wallet},{label:'Material value on hire',value:amount(onHire),suffix:'saved replacement values',icon:Truck},{label:'In minimum commitment',value:committed.toLocaleString('en-IN'),suffix:'returned pieces still billable',icon:PackageCheck},{label:'Movement entries',value:String(data.stats.movements),suffix:'dispatches & returns',icon:Truck}].map(({label,value,suffix,icon:Icon})=><section key={label}><span className="gateway-stat-icon"><Icon size={18}/></span><div><p>{label}</p><strong>{value}</strong><small>{suffix}</small></div></section>)}
  </div>
  </>;
 }

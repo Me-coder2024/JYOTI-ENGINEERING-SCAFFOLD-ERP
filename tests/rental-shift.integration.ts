@@ -1,4 +1,6 @@
 import {spawn} from 'node:child_process';
+import {createServer,type AddressInfo} from 'node:net';
+import {once} from 'node:events';
 import pg from 'pg';import {randomUUID} from 'node:crypto';import {readFile,readdir,mkdir,writeFile} from 'node:fs/promises';import assert from 'node:assert/strict';import ExcelJS from 'exceljs';
 const base=process.env.TEST_DATABASE_URL;if(!base||!['localhost','127.0.0.1'].includes(new URL(base).hostname))throw new Error('Use an explicitly configured local TEST_DATABASE_URL.');
 const admin=new pg.Client({connectionString:base});await admin.connect();const name='rental_shift_'+randomUUID().replaceAll('-','');await admin.query(`CREATE DATABASE "${name}"`);const u=new URL(base);u.pathname='/'+name;process.env.DATABASE_URL=u.toString();const {pool}=await import('../src/lib/db');
@@ -232,21 +234,65 @@ try{for(const f of (await readdir('db')).filter(f=>/^\d.*sql$/.test(f)).sort())a
  console.log('PASS: all-sites, named-site and legacy-only choices; site invoice blocks duplicate combined billing but permits another site.');
  if(process.argv.includes('--http')){
  const auth=await import('../src/shared/auth-server');await pool.query('UPDATE erp_users SET password_hash=$1 WHERE id=$2',[await auth.passwordHash('OnlyForLocalTest123'),owner.id]);
- server=spawn(process.execPath,['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port','3012'],{env:{...process.env,GST_LOOKUP_DISABLED:'1',SESSION_SECRET:'isolated-local-test-secret-at-least-32-characters'},stdio:'ignore',windowsHide:true});
- const baseUrl='http://127.0.0.1:3012';let ready=false;for(let i=0;i<40;i++){try{if((await fetch(baseUrl+'/login')).ok){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,250));}assert.ok(ready,'Test server starts');
+ const temporary=createServer().listen(0,'127.0.0.1');
+ await once(temporary,'listening');
+ const port=String((temporary.address() as AddressInfo).port);
+ temporary.close();await once(temporary,'close');
+ server=spawn(process.execPath,['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port',port],{env:{...process.env,GST_LOOKUP_DISABLED:'1',SESSION_SECRET:'isolated-local-test-secret-at-least-32-characters'},stdio:'ignore',windowsHide:true});
+ const baseUrl='http://127.0.0.1:'+port;let ready=false;for(let i=0;i<40;i++){try{if((await fetch(baseUrl+'/login')).ok){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,250));}assert.ok(ready,'Test server starts');
  assert.equal((await fetch(baseUrl+'/api/rental/accounting/state')).status,401);
  assert.equal((await fetch(baseUrl+'/api/rental/accounting/formats')).status,401);
  assert.equal((await fetch(baseUrl+'/api/rental/accounting/party-ledger')).status,401);
 
  const login=await fetch(baseUrl+'/api/shared/login',{method:'POST',headers:{'Content-Type':'application/json',Origin:baseUrl},body:JSON.stringify({login:'owner',password:'OnlyForLocalTest123'})});assert.equal(login.status,200);const cookie=login.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');const headers={Cookie:cookie};
+ const home=await fetch(baseUrl+'/rental',{headers});
+ assert.equal(home.status,200);
+ const homeText=await home.text();
+ assert.ok(homeText.includes('Company gateway')&&homeText.includes('Recent movements'));
+ assert.ok(!homeText.includes('schema_name'));
+ assert.match(home.headers.get('cache-control')||'',/no-store/);
+ assert.equal(home.headers.get('x-content-type-options'),'nosniff');
+ assert.equal(home.headers.get('x-powered-by'),null);
+ const policy=home.headers.get('content-security-policy')||'';
+ assert.match(policy,/nonce-/);
+ assert.notEqual((await fetch(baseUrl+'/rental',{headers})).headers.get('content-security-policy'),policy);
+ assert.equal(home.headers.get('x-frame-options'),'SAMEORIGIN');
+ for(const section of ['gateway','settings','inventory','customers','invoices','challans','material_ledger','quotations']){
+   const response=await fetch(baseUrl+'/api/state?section='+section,{headers});
+   assert.equal(response.status,200,section);
+   assert.match(response.headers.get('cache-control')||'',/private, no-store/);
+   const screen=await response.json();
+   if(section!=='settings')assert.equal(screen.company.bank_account,undefined);
+   if(section!=='invoices')assert.deepEqual(screen.invoices,[]);
+   if(section==='material_ledger')assert.ok(screen.movements.every((m:any)=>m.rental_rate===undefined&&m.damage_price===undefined));
+   if(section==='quotations')assert.ok(screen.quotations.every((q:any)=>!q.snapshot.company));
+ }
+ const details=await fetch(baseUrl+'/api/invoices/'+invoice.id,{headers});
+ assert.equal(details.status,200);const bill=await details.json();
+ assert.equal(bill.snapshot.company.logo,undefined);assert.equal(bill.snapshot.company.bank_account,undefined);
+ assert.equal(bill.snapshot.customer.name,(await pool.query('SELECT snapshot FROM invoices WHERE id=$1',[invoice.id])).rows[0].snapshot.customer.name);
  const invoiceXlsx=await fetch(baseUrl+'/api/invoices/'+invoice.id+'/xlsx',{headers});assert.equal(invoiceXlsx.status,200);assert.ok(invoiceXlsx.headers.get('content-type')?.includes('spreadsheetml'));const exported=new ExcelJS.Workbook();await exported.xlsx.load(Buffer.from(await invoiceXlsx.arrayBuffer()) as any);assert.ok(exported.getWorksheet('Payment history'));
  assert.equal((await fetch(baseUrl+'/api/rental/accounting/challan/'+batchRows[0].id,{headers})).status,200);
  assert.equal((await fetch(baseUrl+'/api/rental/accounting/challan/'+batchRows[0].id)).status,401);
- assert.equal((await fetch(baseUrl+'/rental/accounting',{headers})).status,200);assert.equal((await fetch(baseUrl+'/api/manufacturing/state',{headers})).status,410);assert.equal((await fetch(baseUrl+'/manufacturing',{headers,redirect:'manual'})).headers.get('location'),'/rental');
+ assert.equal((await fetch(baseUrl+'/rental/accounting',{headers})).status,200);assert.equal((await fetch(baseUrl+'/api/manufacturing/state',{headers})).status,410);assert.equal(new URL((await fetch(baseUrl+'/manufacturing',{headers,redirect:'manual'})).headers.get('location')!,baseUrl).pathname,'/rental');
  assert.equal((await fetch(baseUrl+'/api/rental/accounting/state',{headers})).status,200);assert.equal((await fetch(baseUrl+'/api/rental/gst?gstin='+gst,{headers})).status,503);
  const voucherPdf=await fetch(baseUrl+'/api/rental/accounting/vouchers/'+receipt.id+'/pdf',{headers});assert.equal(voucherPdf.status,200);assert.equal(voucherPdf.headers.get('content-type'),'application/pdf');assert.equal((await fetch(baseUrl+'/api/rental/accounting/vouchers/'+receipt.id+'/pdf')).status,401);
  const pdf=await fetch(baseUrl+'/api/rental/material-ledger?'+new URLSearchParams({customer:customer.id,start:'2026-01-01',end:'2026-01-31',format:'pdf'}),{headers});assert.equal(pdf.status,200);assert.equal(pdf.headers.get('content-type'),'application/pdf');
- await auth.saveUser(owner,{name:'Rental test',login:'rental',role:'RENTAL_STAFF',is_active:true,password:'OnlyForLocalTest123'});const r=await fetch(baseUrl+'/api/shared/login',{method:'POST',headers:{'Content-Type':'application/json',Origin:baseUrl},body:JSON.stringify({login:'rental',password:'OnlyForLocalTest123'})});const staffCookie=r.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');assert.equal((await fetch(baseUrl+'/api/rental/accounting/state',{headers:{Cookie:staffCookie}})).status,200);assert.equal((await fetch(baseUrl+'/api/shared/users',{headers:{Cookie:staffCookie}})).status,403);
+ const staff={name:'Rental test',login:'rental',role:'RENTAL_STAFF',is_active:true,password:'OnlyForLocalTest123'};
+ const createdStaff=await auth.saveUser(owner,staff);
+ const loginStaff=async()=>{
+  const r=await fetch(baseUrl+'/api/shared/login',{method:'POST',headers:{'Content-Type':'application/json',Origin:baseUrl},body:JSON.stringify({login:'rental',password:'OnlyForLocalTest123'})});assert.equal(r.status,200);return r.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
+ };
+ const noAccess=await loginStaff();
+ assert.equal((await fetch(baseUrl+'/api/rental/accounting/state',{headers:{Cookie:noAccess}})).status,403);
+ const staffOverview=await fetch(baseUrl+'/api/state?section=gateway',{headers:{Cookie:noAccess}});
+ assert.equal(staffOverview.status,200);
+ const onlyDirectory=await staffOverview.json();
+ assert.equal(onlyDirectory.stats,null);assert.deepEqual(onlyDirectory.movements,[]);
+ await auth.saveUser(owner,{...staff,id:createdStaff.id,permission_overrides:{accounts:{view:true}}});
+ assert.equal((await fetch(baseUrl+'/api/state',{headers:{Cookie:noAccess}})).status,401);
+ const staffCookie=await loginStaff();
+ assert.equal((await fetch(baseUrl+'/api/rental/accounting/state',{headers:{Cookie:staffCookie}})).status,200);assert.equal((await fetch(baseUrl+'/api/shared/users',{headers:{Cookie:staffCookie}})).status,403);
  assert.equal((await fetch(baseUrl+'/api/rental/accounting/movements',{method:'POST',headers:{Cookie:staffCookie,'Content-Type':'application/json',Origin:baseUrl},body:JSON.stringify({})})).status,403);
  assert.equal((await fetch(baseUrl+'/api/rental/accounting/formats',{method:'POST',headers:{Cookie:staffCookie,'Content-Type':'application/json',Origin:baseUrl},body:JSON.stringify({})})).status,403);
  assert.equal((await fetch(baseUrl+'/api/rental/accounting/movement-history',{headers:{Cookie:staffCookie}})).status,403);

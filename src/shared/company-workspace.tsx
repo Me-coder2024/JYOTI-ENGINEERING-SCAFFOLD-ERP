@@ -1,20 +1,40 @@
 'use client';
-import {useEffect,useState,type ReactNode} from 'react';
+import {useEffect,useLayoutEffect,useState,type ReactNode} from 'react';
 import {Building2,Plus,Users} from 'lucide-react';
 import type {User} from './access';
 import {setClientCompany} from './company-client';
-type Directory={companies:{id:string;name:string}[];selected:string;staff:{id:string;name:string}[];members:{company_id:string;user_id:string}[]};
+export type Directory={companies:{id:string;name:string}[];selected:string;staff:{id:string;name:string}[];members:{company_id:string;user_id:string}[]};
 async function api(data?:unknown):Promise<any>{
  const r=await fetch('/api/companies',data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{cache:'no-store'});
  const body=await r.json();if(!r.ok)throw Error(body.error||'Unable to load companies.');return body;
 }
-export default function CompanyWorkspace({user,children}:{user:User;children:ReactNode}){
- const [directory,setDirectory]=useState<Directory|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[mode,setMode]=useState<'create'|'members'|null>(null);
+export default function CompanyWorkspace({user,children,initialDirectory}:{user:User;children:ReactNode;initialDirectory?:Directory}){
+ const [directory,setDirectory]=useState<Directory|null>(initialDirectory??null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[mode,setMode]=useState<'create'|'members'|null>(null);
  const [name,setName]=useState(''),[copyCustomers,setCopyCustomers]=useState(false),[copyItems,setCopyItems]=useState(false),[members,setMembers]=useState<string[]>([]),[requestId,setRequestId]=useState('');
- async function load(){const d:Directory=await api();setClientCompany(d.selected||'');setDirectory(d);}
- useEffect(()=>{let active=true;api().then((d:Directory)=>{if(active){setClientCompany(d.selected||'');setDirectory(d);}}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[]);
+ useLayoutEffect(()=>{setClientCompany(directory?.selected||'',user.id);},[directory?.selected,user.id]);
+ async function load(){
+  const d:Directory=await api();
+  // Do not switch this tab to a different company's cookie when editing access.
+  if(directory?.selected && d.companies.some(c=>c.id===directory.selected))d.selected=directory.selected;
+  setDirectory(d);
+  return d;
+ }
+ useEffect(()=>{
+  if(initialDirectory)return;
+  let active=true;
+  api().then((d:Directory)=>{if(active)setDirectory(d);}).catch(e=>{if(active)setError(e.message);});
+  return()=>{active=false;};
+ },[initialDirectory]);
  async function switchCompany(id:string){setBusy(true);setError('');try{await api({action:'switch',id});window.location.reload();}catch(e){setError((e as Error).message);setBusy(false);}}
- function open(next:'create'|'members'){setMode(next);setError('');setName('');setCopyCustomers(false);setCopyItems(false);setRequestId(crypto.randomUUID());setMembers(next==='members'?directory!.members.filter(m=>m.company_id===directory!.selected).map(m=>m.user_id):[]);}
+ async function open(next:'create'|'members'){
+  setBusy(true);setError('');
+  try{
+   const current=await load();
+   setName('');setCopyCustomers(false);setCopyItems(false);setRequestId(crypto.randomUUID());
+   setMembers(next==='members'?current.members.filter(m=>m.company_id===current.selected).map(m=>m.user_id):[]);
+   setMode(next);
+  }catch(e){setError((e as Error).message);}finally{setBusy(false);}
+ }
  return <><div className="company-controls"><section className="company-toolbar" aria-label="Company workspace">
   {directory&&directory.companies.length>0&&<><label className="company-picker"><span className="company-picker-icon"><Building2 size={19}/></span><span className="company-picker-field"><span className="company-picker-caption">Active company</span><select aria-label="Active company" value={directory.selected} disabled={busy||!!mode} onChange={e=>void switchCompany(e.target.value)}>{directory.companies.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></span></label>
    {user.role==='OWNER'&&<div className="company-toolbar-actions"><button className="company-create-button" disabled={busy} onClick={()=>open('create')}><Plus size={15}/>Create company</button><button disabled={busy} onClick={()=>open('members')}><Users size={15}/>Company access</button></div>}</>}

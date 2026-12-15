@@ -9,3 +9,13 @@ export function paymentSummary(total:string|number,payments:{total:string|number
  const paid=payments.reduce((s,p)=>s.add(p.total),new Decimal(0)),outstanding=new Decimal(total).sub(paid);
  return {paid:paid.toFixed(2),outstanding:outstanding.toFixed(2),payment_status:paid.isZero()?'Unpaid':outstanding.lte(0)?'Fully Paid':'Partially Paid'};
 }
+
+export function withPayments(invoices: Record<string,any>[], payments: Record<string,any>[]): Record<string,any>[] {
+ const groups = new Map<string, {total: string | number}[]>();
+ for (const {invoice_id,total} of payments) {
+   const group = groups.get(invoice_id) || [];
+   group.push({total});
+   groups.set(invoice_id,group);
+ }
+ return invoices.map(i=>({...i,...paymentSummary(i.grand_total,groups.get(i.id)||[])}));
+}
